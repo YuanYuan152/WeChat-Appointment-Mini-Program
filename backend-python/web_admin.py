@@ -52,6 +52,13 @@ from schedule_meta import schedule_note
 from patient_contract_service import patient_contract_extras
 from staff_remark_service import get_staff_remark, get_staff_remarks_map
 from staff_roles import account_has_staff_workbench, staff_workbench_account_ids
+from role_active import get_account_role
+from operation_log_service import (
+    WORKBENCH_VISIBLE_OPERATOR_ROLES,
+    operation_visible_to_viewer,
+    should_include_content_snapshots,
+    should_include_room_snapshots,
+)
 from data_transfer_service import (
     export_bytes,
     import_workbook,
@@ -983,9 +990,18 @@ def operation_records(
     db: Session = Depends(get_db),
 ):
     clock = _OperationClock(db)
+    viewer_role = get_account_role(db, _admin.Id)
     # 筛选日期按北京自然日，与统一后的 +08:00 时间比较
     start_dt = clock.china(_day_start(start_at))
     end_dt = clock.china(_day_end(end_at))
+    role_norm = role.strip() if role else None
+    # 助理/主任不可用其无权查看的角色做筛选（与前端选项对齐）
+    if (
+        viewer_role in ("Assistant", "Ops")
+        and role_norm
+        and role_norm not in WORKBENCH_VISIBLE_OPERATOR_ROLES
+    ):
+        return _paginate([], page, page_size)
 
     records: list[dict[str, Any]] = []
     account_ids: set[int] = set()
@@ -993,6 +1009,8 @@ def operation_records(
     consultations_by_id = {c.Id: c for c in all_consultations}
     all_schedules = db.query(AppSchedule).all()
     schedules_by_id = {s.Id: s for s in all_schedules}
+    include_content_snapshots = should_include_content_snapshots(db)
+    include_room_snapshots = should_include_room_snapshots(db)
 
     for row in db.query(AppRoleSwitchLog).all():
         account_ids.add(row.AccountId)
@@ -1075,6 +1093,7 @@ def operation_records(
                 "actionType": "OFFLINE_PAYMENT_PUSH",
                 "actionLabel": "推送线下支付单",
                 "operatorId": row.ProxyCreatedByAccountId,
+                # 快照无落库角色；过滤阶段用 RoleBinding 回退
                 "operatorRole": None,
                 "targetType": "Order",
                 "targetId": row.Id,
@@ -1347,135 +1366,139 @@ def operation_records(
             **(_consultation_room_payload(consultation, schedules_by_id) if consultation else {}),
         })
 
-    try:
-        rooms = db.query(AppConsultationRoom).all()
-    except (OperationalError, ProgrammingError):
-        db.rollback()
-        rooms = []
-    rooms_by_id = {room.Id: room for room in rooms}
-    for row in rooms:
-        created_at = clock.db(row.CreatedAt)
-        updated_at = clock.utc(row.UpdatedAt)
-        records.append({
-            "id": f"consultation-room-{row.Id}",
-            "occurredAt": updated_at or created_at,
-            "actionType": "ROOM",
-            "actionLabel": "更新咨询室" if row.UpdatedAt else "新增咨询室",
-            "operatorId": None,
-            "operatorRole": "Ops",
-            "targetType": "ConsultationRoom",
-            "targetId": row.Id,
-            "targetName": f"{center_display_name(row.CenterId)} {row.Name}",
-            "summary": f"咨询室编号：{row.RoomCode}",
-            "amount": None,
-            "status": row.Status,
-            "centerId": row.CenterId,
-            "centerName": center_display_name(row.CenterId),
-            "roomId": row.RoomCode,
-            "roomName": row.Name,
-            "createdAt": created_at,
-            "updatedAt": updated_at,
-        })
+    # 有 ROOM_* 真留痕后不再聚合会塌成最新态的咨询室快照
+    if include_room_snapshots:
+        try:
+            rooms = db.query(AppConsultationRoom).all()
+        except (OperationalError, ProgrammingError):
+            db.rollback()
+            rooms = []
+        rooms_by_id = {room.Id: room for room in rooms}
+        for row in rooms:
+            created_at = clock.db(row.CreatedAt)
+            updated_at = clock.utc(row.UpdatedAt)
+            records.append({
+                "id": f"consultation-room-{row.Id}",
+                "occurredAt": updated_at or created_at,
+                "actionType": "ROOM",
+                "actionLabel": "更新咨询室" if row.UpdatedAt else "新增咨询室",
+                "operatorId": None,
+                "operatorRole": "Ops",
+                "targetType": "ConsultationRoom",
+                "targetId": row.Id,
+                "targetName": f"{center_display_name(row.CenterId)} {row.Name}",
+                "summary": f"咨询室编号：{row.RoomCode}",
+                "amount": None,
+                "status": row.Status,
+                "centerId": row.CenterId,
+                "centerName": center_display_name(row.CenterId),
+                "roomId": row.RoomCode,
+                "roomName": row.Name,
+                "createdAt": created_at,
+                "updatedAt": updated_at,
+            })
 
-    try:
-        room_slots = db.query(AppConsultationRoomSlot).all()
-    except (OperationalError, ProgrammingError):
-        db.rollback()
-        room_slots = []
+        try:
+            room_slots = db.query(AppConsultationRoomSlot).all()
+        except (OperationalError, ProgrammingError):
+            db.rollback()
+            room_slots = []
 
-    for row in room_slots:
-        room = rooms_by_id.get(row.RoomId)
-        created_at = clock.db(row.CreatedAt)
-        updated_at = clock.utc(row.UpdatedAt)
-        records.append({
-            "id": f"consultation-room-slot-{row.Id}",
-            "occurredAt": updated_at or created_at,
-            "actionType": "ROOM",
-            "actionLabel": "更新咨询室时段",
-            "operatorId": None,
-            "operatorRole": "Ops",
-            "targetType": "RoomSlot",
-            "targetId": row.Id,
-            "targetName": (
-                f"{center_display_name(room.CenterId)} {room.Name} {row.StartTime.strftime('%Y-%m-%d %H:%M')}"
-                if room else f"咨询室时段 {row.StartTime.strftime('%Y-%m-%d %H:%M')}"
-            ),
-            "summary": f"时段状态：{row.Status}",
-            "amount": None,
-            "status": row.Status,
-            "centerId": room.CenterId if room else None,
-            "centerName": center_display_name(room.CenterId) if room else None,
-            "roomId": room.RoomCode if room else None,
-            "roomName": room.Name if room else None,
-            "startTime": clock.china(row.StartTime),
-            "endTime": clock.china(row.StartTime + timedelta(minutes=50)),
-            "createdAt": created_at,
-            "updatedAt": updated_at,
-        })
+        for row in room_slots:
+            room = rooms_by_id.get(row.RoomId)
+            created_at = clock.db(row.CreatedAt)
+            updated_at = clock.utc(row.UpdatedAt)
+            records.append({
+                "id": f"consultation-room-slot-{row.Id}",
+                "occurredAt": updated_at or created_at,
+                "actionType": "ROOM",
+                "actionLabel": "更新咨询室时段",
+                "operatorId": None,
+                "operatorRole": "Ops",
+                "targetType": "RoomSlot",
+                "targetId": row.Id,
+                "targetName": (
+                    f"{center_display_name(room.CenterId)} {room.Name} {row.StartTime.strftime('%Y-%m-%d %H:%M')}"
+                    if room else f"咨询室时段 {row.StartTime.strftime('%Y-%m-%d %H:%M')}"
+                ),
+                "summary": f"时段状态：{row.Status}",
+                "amount": None,
+                "status": row.Status,
+                "centerId": room.CenterId if room else None,
+                "centerName": center_display_name(room.CenterId) if room else None,
+                "roomId": room.RoomCode if room else None,
+                "roomName": room.Name if room else None,
+                "startTime": clock.china(row.StartTime),
+                "endTime": clock.china(row.StartTime + timedelta(minutes=50)),
+                "createdAt": created_at,
+                "updatedAt": updated_at,
+            })
 
-    try:
-        banners = db.query(AppBanner).all()
-    except (OperationalError, ProgrammingError):
-        db.rollback()
-        banners = []
-    for row in banners:
-        records.append({
-            "id": f"banner-{row.Id}",
-            "occurredAt": clock.utc(row.UpdatedAt) or clock.db(row.CreatedAt),
-            "actionType": "CONTENT",
-            "actionLabel": "Banner 内容",
-            "operatorId": None,
-            "operatorRole": "Ops",
-            "targetType": "Banner",
-            "targetId": row.Id,
-            "targetName": row.Title,
-            "summary": row.LinkValue,
-            "amount": None,
-            "status": "ACTIVE" if row.IsActive else "INACTIVE",
-        })
+    # 有 CONTENT_* 真留痕后不再聚合会塌成最新态的内容快照
+    if include_content_snapshots:
+        try:
+            banners = db.query(AppBanner).all()
+        except (OperationalError, ProgrammingError):
+            db.rollback()
+            banners = []
+        for row in banners:
+            records.append({
+                "id": f"banner-{row.Id}",
+                "occurredAt": clock.utc(row.UpdatedAt) or clock.db(row.CreatedAt),
+                "actionType": "CONTENT",
+                "actionLabel": "Banner 内容",
+                "operatorId": None,
+                "operatorRole": "Ops",
+                "targetType": "Banner",
+                "targetId": row.Id,
+                "targetName": row.Title,
+                "summary": row.LinkValue,
+                "amount": None,
+                "status": "ACTIVE" if row.IsActive else "INACTIVE",
+            })
 
-    try:
-        activities = db.query(AppActivity).all()
-    except (OperationalError, ProgrammingError):
-        # AppActivity 新增列（LinkUrl/LiveDisplayMode 等）未迁移时跳过内容记录，避免整页 500
-        db.rollback()
-        activities = []
-    for row in activities:
-        records.append({
-            "id": f"activity-{row.Id}",
-            "occurredAt": clock.utc(row.UpdatedAt) or clock.db(row.CreatedAt),
-            "actionType": "CONTENT",
-            "actionLabel": "活动/公告",
-            "operatorId": None,
-            "operatorRole": "Ops",
-            "targetType": "Activity",
-            "targetId": row.Id,
-            "targetName": row.Title,
-            "summary": row.Content,
-            "amount": None,
-            "status": "ACTIVE" if row.IsActive else "INACTIVE",
-        })
+        try:
+            activities = db.query(AppActivity).all()
+        except (OperationalError, ProgrammingError):
+            # AppActivity 新增列（LinkUrl/LiveDisplayMode 等）未迁移时跳过内容记录，避免整页 500
+            db.rollback()
+            activities = []
+        for row in activities:
+            records.append({
+                "id": f"activity-{row.Id}",
+                "occurredAt": clock.utc(row.UpdatedAt) or clock.db(row.CreatedAt),
+                "actionType": "CONTENT",
+                "actionLabel": "活动/公告",
+                "operatorId": None,
+                "operatorRole": "Ops",
+                "targetType": "Activity",
+                "targetId": row.Id,
+                "targetName": row.Title,
+                "summary": row.Content,
+                "amount": None,
+                "status": "ACTIVE" if row.IsActive else "INACTIVE",
+            })
 
-    try:
-        articles = db.query(AppArticle).all()
-    except (OperationalError, ProgrammingError):
-        db.rollback()
-        articles = []
-    for row in articles:
-        records.append({
-            "id": f"article-{row.Id}",
-            "occurredAt": clock.utc(row.UpdatedAt) or clock.db(row.CreatedAt),
-            "actionType": "CONTENT",
-            "actionLabel": "文章内容",
-            "operatorId": None,
-            "operatorRole": "Ops",
-            "targetType": "Article",
-            "targetId": row.Id,
-            "targetName": row.Title,
-            "summary": row.Summary,
-            "amount": None,
-            "status": "ACTIVE" if row.IsActive else "INACTIVE",
-        })
+        try:
+            articles = db.query(AppArticle).all()
+        except (OperationalError, ProgrammingError):
+            db.rollback()
+            articles = []
+        for row in articles:
+            records.append({
+                "id": f"article-{row.Id}",
+                "occurredAt": clock.utc(row.UpdatedAt) or clock.db(row.CreatedAt),
+                "actionType": "CONTENT",
+                "actionLabel": "文章内容",
+                "operatorId": None,
+                "operatorRole": "Ops",
+                "targetType": "Article",
+                "targetId": row.Id,
+                "targetName": row.Title,
+                "summary": row.Summary,
+                "amount": None,
+                "status": "ACTIVE" if row.IsActive else "INACTIVE",
+            })
 
     _append_stored_operation_logs(db, clock, records, account_ids)
 
@@ -1494,7 +1517,6 @@ def operation_records(
     )
     keyword_norm = keyword.strip().lower() if keyword else None
     action_norm = action_type.strip().upper() if action_type else None
-    role_norm = role.strip() if role else None
 
     filtered: list[dict[str, Any]] = []
     for item in records:
@@ -1504,6 +1526,13 @@ def operation_records(
         if action_norm and item.get("actionType") != action_norm:
             continue
         if operator_id and item.get("operatorId") != operator_id:
+            continue
+        if not operation_visible_to_viewer(
+            viewer_role=viewer_role,
+            operator_role=item.get("operatorRole"),
+            operator_id=item.get("operatorId"),
+            roles_by_account=roles_by_account,
+        ):
             continue
         item_roles = roles_by_account.get(item.get("operatorId"), [])
         if role_norm and role_norm not in item_roles and item.get("operatorRole") != role_norm:

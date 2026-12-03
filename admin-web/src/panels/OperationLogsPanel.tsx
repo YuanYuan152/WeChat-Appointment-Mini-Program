@@ -1,7 +1,7 @@
 import type { Dispatch, FormEvent, SetStateAction } from "react";
 
 import { formatFullDateTime, formatMoneyFromCents, roleLabel, statusLabel } from "@/lib/format";
-import type { OperationRecord, PagedResult } from "@/types/api";
+import type { OperationRecord, PagedResult, Role } from "@/types/api";
 
 import type { OperationFilters } from "@/types/app";
 import {
@@ -14,8 +14,34 @@ import {
   queryControlClass,
 } from "@/components/ui";
 
+/** 管理员可筛的全部系统角色 */
+const ADMIN_ROLE_FILTER_OPTIONS: Array<{ value: Role; label: string }> = [
+  { value: "Patient", label: "来访者" },
+  { value: "Counselor", label: "咨询师" },
+  { value: "Assistant", label: "咨询助理" },
+  { value: "Ops", label: "咨询主任" },
+  { value: "Admin", label: "管理员" },
+  { value: "Tester", label: "测试员" },
+  { value: "ContentOps", label: "内容运营" },
+  { value: "Marketing", label: "市场" },
+  { value: "Research", label: "科研" },
+];
+
+/** 助理/主任仅可筛其可见范围内的角色 */
+const WORKBENCH_ROLE_FILTER_OPTIONS: Array<{ value: Role; label: string }> = [
+  { value: "Patient", label: "来访者" },
+  { value: "Counselor", label: "咨询师" },
+  { value: "Assistant", label: "咨询助理" },
+  { value: "Ops", label: "咨询主任" },
+];
+
+function roleFilterOptionsForViewer(viewerRole?: string | null) {
+  return viewerRole === "Admin" ? ADMIN_ROLE_FILTER_OPTIONS : WORKBENCH_ROLE_FILTER_OPTIONS;
+}
+
 const actionTypeLabels: Record<string, string> = {
   REFUND_EXEMPTION: "退款豁免",
+  REFUND_EXEMPTION_SUBMIT: "来访提交退款豁免",
   ORDER: "订单记录",
   CONSULTATION: "预约/取消预约",
   SCHEDULE: "排期记录",
@@ -127,7 +153,7 @@ const targetTypeLabels: Record<string, string> = {
 };
 
 function operationGroupLabel(record: OperationRecord) {
-  return actionTypeLabels[record.actionType] || record.actionLabel || "业务记录";
+  return actionTypeLabels[record.actionType] || record.actionType || record.actionLabel || "业务记录";
 }
 
 function targetTypeLabel(record: OperationRecord) {
@@ -279,6 +305,7 @@ export function OperationLogsPanel({
   onReset,
   onPageChange,
   onPageSizeChange,
+  viewerRole,
 }: {
   records?: PagedResult<OperationRecord>;
   listLoading: boolean;
@@ -288,20 +315,24 @@ export function OperationLogsPanel({
   onReset: () => void;
   onPageChange: (page: number) => void;
   onPageSizeChange: (pageSize: number) => void;
+  viewerRole?: string | null;
 }) {
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     onSearch();
   };
+  const roleOptions = roleFilterOptionsForViewer(viewerRole);
+  const visibilityHint =
+    viewerRole === "Admin"
+      ? "管理员可查看全部角色的写操作留痕；上线后的写操作按次记录。"
+      : "咨询助理/主任可看来访者、咨询师、助理与主任的写操作；上线后的写操作按次记录。";
 
   return (
     <section className="overflow-hidden rounded-3xl border border-[var(--lxxl-border)] bg-white">
       <form className="px-6 py-5 sm:px-7 lg:px-8" onSubmit={handleSubmit}>
         <div>
           <h2 className="text-xl font-semibold tracking-normal">操作记录</h2>
-          <p className="mt-2 text-sm leading-6 text-[var(--lxxl-muted)]">
-            这个版本上线之后的写操作会逐条留下记录。更早的内容仍是当时业务数据的快照，无法补回上线前的操作过程。
-          </p>
+          <p className="mt-2 text-sm leading-6 text-[var(--lxxl-muted)]">{visibilityHint}</p>
         </div>
 
         <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -320,11 +351,11 @@ export function OperationLogsPanel({
               onChange={(event) => setFilters((prev) => ({ ...prev, role: event.target.value }))}
             >
               <option value="">全部角色</option>
-              <option value="Admin">管理员</option>
-              <option value="Ops">咨询主任</option>
-              <option value="Counselor">咨询师</option>
-              <option value="Patient">来访者</option>
-              <option value="Tester">测试员</option>
+              {roleOptions.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
             </select>
           </QueryField>
           <QueryField label="操作类型">
@@ -343,6 +374,7 @@ export function OperationLogsPanel({
                 <option value="PATIENT_PAY_ORDER">来访预约支付</option>
                 <option value="PATIENT_CONFIRM_ORDER">来访确认订单</option>
                 <option value="PATIENT_CANCEL_ORDER">来访取消订单</option>
+                <option value="REFUND_EXEMPTION_SUBMIT">来访提交退款豁免</option>
                 <option value="COUNSELOR_LEAVE">咨询师提交请假</option>
                 <option value="LEAVE_APPROVE">同意咨询师请假</option>
                 <option value="LEAVE_REJECT">拒绝咨询师请假</option>
