@@ -18,12 +18,15 @@ from sqlalchemy.orm import Session
 
 from models import (
     AppAccount,
+    AppCaseRecord,
     AppConsultation,
     AppCounselorProfile,
     AppOrder,
     AppRoleBinding,
     AppSchedule,
 )
+from api_time_clock import ApiTimeClock
+from case_record_service import case_record_has_content
 from pricing_service import default_base_price_cents_for_type
 from counselor_avatar import DEFAULT_COUNSELOR_PUBLIC_AVATAR
 from schedule_meta import parse_center_id, schedule_note
@@ -33,16 +36,25 @@ from user_role_meta import (
     PATIENT_SOURCES,
     PATIENT_SOURCE_DETAILS,
     normalize_patient_source,
+    patient_source_label,
 )
 
 
 PHONE_RE = re.compile(r"^1\d{10}$")
+# 导入按名称映射，勿再用切片 ORDER_STATUSES[2:] 判断取消/退款。
+ORDER_STATUS_PENDING = "已预约但未咨询"
+ORDER_STATUS_DONE_NO_RECORD = "已咨询未填写咨询记录"
+ORDER_STATUS_DONE_WITH_RECORD = "已咨询已填写咨询记录"
+ORDER_STATUS_REFUNDED = "已退款"
+ORDER_STATUS_CANCELLED = "已取消未退款"
 ORDER_STATUSES = (
-    "已预约但未咨询",
-    "已咨询未填写咨询记录",
-    "已退款",
-    "已取消未退款",
+    ORDER_STATUS_PENDING,
+    ORDER_STATUS_DONE_NO_RECORD,
+    ORDER_STATUS_DONE_WITH_RECORD,
+    ORDER_STATUS_REFUNDED,
+    ORDER_STATUS_CANCELLED,
 )
+ORDER_CANCELLED_STATUSES = frozenset({ORDER_STATUS_REFUNDED, ORDER_STATUS_CANCELLED})
 CONSULTATION_MODES = ("线下", "视频")
 INTRO_CONSULTATION_MODES = ("视频咨询", "面询", "视频咨询/面询")
 LOCATIONS = ("杨浦咨询中心", "浦东咨询中心", "线上")
@@ -98,6 +110,11 @@ ORDER_COLUMNS = (
     ColumnDef("咨询时间【必填】", "start_time", True),
     ColumnDef("咨询方式", "mode", choices=CONSULTATION_MODES),
     ColumnDef("地点", "location", choices=LOCATIONS),
+    # 以下为导出展示/可选导入列：导入时不写入业务（状态「已填写」仅映射为 DONE）
+    ColumnDef("来访类型", "patient_source", choices=tuple(PATIENT_SOURCES.values())),
+    ColumnDef("收费金额", "charge_amount"),
+    ColumnDef("咨询时长", "duration_minutes"),
+    ColumnDef("咨询记录提交时间", "case_record_submitted_at"),
 )
 
 COUNSELOR_INTRO_COLUMNS = (
@@ -202,9 +219,12 @@ def _workbook_bytes(kind: str, rows: list[list[Any]]) -> bytes:
     for row in rows:
         sheet.append(row)
     if kind == "orders":
-        start_column = next(i for i, col in enumerate(columns, start=1) if col.key == "start_time")
-        for cell in sheet[get_column_letter(start_column)][1:]:
-            cell.number_format = "yyyy-mm-dd hh:mm"
+        datetime_keys = {"start_time", "case_record_submitted_at"}
+        for index, column in enumerate(columns, start=1):
+            if column.key not in datetime_keys:
+                continue
+            for cell in sheet[get_column_letter(index)][1:]:
+                cell.number_format = "yyyy-mm-dd hh:mm"
     output = BytesIO()
     workbook.save(output)
     return output.getvalue()
@@ -835,10 +855,11 @@ def _apply_order(value: dict[str, Any], db: Session) -> None:
     )
     center_id = LOCATION_TO_CENTER[value["location"]]
     note = schedule_note(center_id)
-    is_cancelled = value["order_status"] in ORDER_STATUSES[2:]
+    status_label = value["order_status"]
+    is_cancelled = status_label in ORDER_CANCELLED_STATUSES
     consultation_status = (
         "CONFIRMED"
-        if value["order_status"] == ORDER_STATUSES[0]
+        if status_label == ORDER_STATUS_PENDING
         else "CANCELLED"
         if is_cancelled
         else "DONE"
@@ -859,9 +880,9 @@ def _apply_order(value: dict[str, Any], db: Session) -> None:
         TotalFee=int(profile.Billing),
         Status=(
             "REFUNDED"
-            if value["order_status"] == ORDER_STATUSES[2]
+            if status_label == ORDER_STATUS_REFUNDED
             else "CANCELLED"
-            if value["order_status"] == ORDER_STATUSES[3]
+            if status_label == ORDER_STATUS_CANCELLED
             else "PAID"
         ),
         CreatedAt=value["start_at"],
@@ -1144,6 +1165,31 @@ def _export_counselors(db: Session) -> list[list[Any]]:
     return rows
 
 
+def _consultation_duration_minutes(consultation: AppConsultation) -> Any:
+    if not consultation.StartTime or not consultation.EndTime:
+        return ""
+    minutes = int((consultation.EndTime - consultation.StartTime).total_seconds() // 60)
+    return minutes if minutes >= 0 else ""
+
+
+def _export_order_status(
+    consultation: AppConsultation,
+    order: Optional[AppOrder],
+    case_record: Optional[AppCaseRecord],
+) -> str:
+    if order and order.Status == "REFUNDED":
+        return ORDER_STATUS_REFUNDED
+    if order and order.Status == "CANCELLED":
+        return ORDER_STATUS_CANCELLED
+    if consultation.Status in ("CANCELLED", "CANCELED"):
+        return ORDER_STATUS_CANCELLED
+    if consultation.Status == "DONE":
+        if case_record_has_content(case_record):
+            return ORDER_STATUS_DONE_WITH_RECORD
+        return ORDER_STATUS_DONE_NO_RECORD
+    return ORDER_STATUS_PENDING
+
+
 def _export_orders(
     db: Session,
     start_date: Optional[date],
@@ -1186,26 +1232,43 @@ def _export_orders(
         )
         .all()
     } if consultations else {}
+    consultation_ids = [consultation.Id for consultation in consultations]
+    case_records = {
+        record.ConsultationId: record
+        for record in db.query(AppCaseRecord)
+        .filter(AppCaseRecord.ConsultationId.in_(consultation_ids))
+        .all()
+    } if consultation_ids else {}
+    clock = ApiTimeClock.for_session(db)
 
     rows = []
     for consultation in consultations:
         patient = accounts.get(consultation.PatientId)
         counselor = accounts.get(consultation.CounselorId)
         profile = profiles.get(consultation.CounselorId)
-        order = orders.get(consultation.OrderId)
+        order = orders.get(consultation.OrderId) if consultation.OrderId else None
+        case_record = case_records.get(consultation.Id)
         center_id = parse_center_id(consultation.Note)
         location = CENTER_TO_LOCATION.get(center_id, "线上" if center_id == "video" else "")
-        status = (
-            ORDER_STATUSES[2]
-            if order and order.Status == "REFUNDED"
-            else ORDER_STATUSES[3]
-            if order and order.Status == "CANCELLED"
-            else ORDER_STATUSES[3]
-            if consultation.Status in ("CANCELLED", "CANCELED")
-            else ORDER_STATUSES[1]
-            if consultation.Status == "DONE"
-            else ORDER_STATUSES[0]
+        status = _export_order_status(consultation, order, case_record)
+        patient_source = (
+            patient_source_label(getattr(patient, "PatientSource", None)) or ""
+            if patient
+            else ""
         )
+        charge_amount = (
+            Decimal(order.TotalFee) / Decimal(100)
+            if order is not None and order.TotalFee is not None
+            else ""
+        )
+        # 首次填写时间：CreatedAt 为数据库时钟；Excel 不支持带时区 datetime
+        case_submitted_at = ""
+        if case_record is not None and case_record_has_content(case_record):
+            submitted = clock.db(case_record.CreatedAt)
+            if submitted is not None:
+                case_submitted_at = (
+                    submitted.replace(tzinfo=None) if submitted.tzinfo else submitted
+                )
         rows.append(
             [
                 order.OutTradeNo if order else "",
@@ -1222,6 +1285,10 @@ def _export_orders(
                 consultation.StartTime,
                 "视频" if center_id == "video" else "线下",
                 location,
+                patient_source,
+                charge_amount,
+                _consultation_duration_minutes(consultation),
+                case_submitted_at,
             ]
         )
     return rows

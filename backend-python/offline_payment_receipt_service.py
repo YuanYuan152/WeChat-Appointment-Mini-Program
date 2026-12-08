@@ -52,7 +52,9 @@ def confirm_offline_payment_receipt(
     message: AppMessage,
     operator_name: str,
 ) -> AppMessage:
-    role = (getattr(account, "ActiveRole", None) or "").strip()
+    from role_active import get_account_role
+
+    role = get_account_role(db, account.Id)
     if role not in STAFF_RECEIPT_ROLES:
         raise OfflineReceiptError(403, "仅管理员、咨询助理、咨询主任可以确认线下收款")
     if message.RelatedType != OFFLINE_PAYMENT_DUE:
@@ -78,6 +80,25 @@ def confirm_offline_payment_receipt(
     order.ProxyOfflineReceiptByAccountId = account.Id
     order.ProxyOfflineReceiptByRole = role
     order.ProxyOfflineReceiptConfirmedAt = datetime.utcnow()
+    from operation_log_service import record_operation
+
+    record_operation(
+        db,
+        action_type="OFFLINE_RECEIPT",
+        action_label="确认线下收款",
+        summary=f"确认收款操作人：{name}；{order.OutTradeNo or ''}".strip(),
+        actor=account,
+        actor_role=role,
+        target_type="Order",
+        target_id=order.Id,
+        target_name=order.Description,
+        amount=order.TotalFee,
+        patient_id=order.AccountId,
+        order_id=order.Id,
+        schedule_id=order.SlotId,
+        consultation_id=consultation.Id if consultation else None,
+        status="RECEIPT_CONFIRMED",
+    )
     db.commit()
     db.refresh(message)
     return message

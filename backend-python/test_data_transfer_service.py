@@ -9,6 +9,11 @@ from sqlalchemy.orm import sessionmaker
 
 from data_transfer_service import (
     KIND_COLUMNS,
+    ORDER_STATUS_CANCELLED,
+    ORDER_STATUS_DONE_NO_RECORD,
+    ORDER_STATUS_DONE_WITH_RECORD,
+    ORDER_STATUS_PENDING,
+    ORDER_STATUS_REFUNDED,
     ORDER_STATUSES,
     export_bytes,
     import_workbook,
@@ -89,6 +94,7 @@ class DataTransferServiceTests(unittest.TestCase):
             "visitors": "来访用户表",
             "counselors": "咨询师用户表",
             "orders": "咨询订单表",
+            "counselor_intros": "咨询师介绍页表",
         }
         for kind, columns in KIND_COLUMNS.items():
             workbook = load_workbook(BytesIO(template_bytes(kind)))
@@ -101,6 +107,14 @@ class DataTransferServiceTests(unittest.TestCase):
         self.assertIn("咨询师性别", [column.header for column in KIND_COLUMNS["counselors"]])
         self.assertIn("来访姓名【必填】", [column.header for column in KIND_COLUMNS["orders"]])
         self.assertIn("咨询状态【必填】", [column.header for column in KIND_COLUMNS["orders"]])
+        self.assertIn("来访类型", [column.header for column in KIND_COLUMNS["orders"]])
+        self.assertIn("收费金额", [column.header for column in KIND_COLUMNS["orders"]])
+        self.assertIn("咨询时长", [column.header for column in KIND_COLUMNS["orders"]])
+        self.assertIn("咨询记录提交时间", [column.header for column in KIND_COLUMNS["orders"]])
+        self.assertIn(
+            ORDER_STATUS_DONE_WITH_RECORD,
+            next(column for column in KIND_COLUMNS["orders"] if column.key == "order_status").choices,
+        )
         self.assertTrue(
             next(column for column in KIND_COLUMNS["orders"] if column.key == "order_status").required
         )
@@ -211,7 +225,7 @@ class DataTransferServiceTests(unittest.TestCase):
                     "小甲",
                     counselor.Mobile,
                     "咨询师甲",
-                    ORDER_STATUSES[1],
+                    ORDER_STATUS_DONE_NO_RECORD,
                     datetime(2026, 8, 12, 14, 0),
                     "视频",
                     "线上",
@@ -251,7 +265,7 @@ class DataTransferServiceTests(unittest.TestCase):
             "小甲",
             counselor.Mobile,
             "咨询师甲",
-            ORDER_STATUSES[0],
+            ORDER_STATUS_PENDING,
             datetime(2026, 8, 12, 14, 0),
             "视频",
             "线上",
@@ -273,7 +287,7 @@ class DataTransferServiceTests(unittest.TestCase):
         self.assertEqual(self.db.query(AppSchedule).count(), 1)
 
         refunded_row = list(base_row)
-        refunded_row[5] = ORDER_STATUSES[2]
+        refunded_row[5] = ORDER_STATUS_REFUNDED
         refunded_row[6] = datetime(2026, 8, 13, 14, 0)
         refunded = import_workbook(
             "orders", workbook_bytes("orders", [refunded_row]), self.db, 99
@@ -282,7 +296,7 @@ class DataTransferServiceTests(unittest.TestCase):
         imported_refund = self.db.query(AppOrder).order_by(AppOrder.Id.desc()).first()
         self.assertEqual(imported_refund.Status, "REFUNDED")
         cancelled_row = list(base_row)
-        cancelled_row[5] = ORDER_STATUSES[3]
+        cancelled_row[5] = ORDER_STATUS_CANCELLED
         cancelled_row[6] = datetime(2026, 8, 14, 14, 0)
         cancelled = import_workbook(
             "orders", workbook_bytes("orders", [cancelled_row]), self.db, 99
@@ -291,6 +305,19 @@ class DataTransferServiceTests(unittest.TestCase):
         imported_cancel = self.db.query(AppOrder).order_by(AppOrder.Id.desc()).first()
         self.assertEqual(imported_cancel.Status, "CANCELLED")
         self.assertEqual(self.db.query(AppOrder).count(), 3)
+
+        filled_row = list(base_row)
+        filled_row[5] = ORDER_STATUS_DONE_WITH_RECORD
+        filled_row[6] = datetime(2026, 8, 15, 14, 0)
+        filled = import_workbook(
+            "orders", workbook_bytes("orders", [filled_row]), self.db, 99
+        )
+        self.assertEqual(filled["importedCount"], 1)
+        filled_consultation = (
+            self.db.query(AppConsultation).order_by(AppConsultation.Id.desc()).first()
+        )
+        self.assertEqual(filled_consultation.Status, "DONE")
+        self.assertEqual(self.db.query(AppCaseRecord).count(), 0)
 
     def test_visitor_partial_success_duplicate_and_statistics(self):
         self.db.add(
@@ -400,7 +427,7 @@ class DataTransferServiceTests(unittest.TestCase):
                     "来访甲",
                     counselor.Mobile,
                     "",
-                    ORDER_STATUSES[0],
+                    ORDER_STATUS_PENDING,
                     datetime(2026, 8, 12, 14, 0),
                     "视频",
                     "线上",
@@ -419,6 +446,7 @@ class DataTransferServiceTests(unittest.TestCase):
 
     def test_order_export_filters_inclusive_dates_and_derives_status(self):
         patient = self.add_role_account(1, "13800000001", "Patient", "来访甲")
+        patient.PatientSource = "PROFESSIONAL"
         counselor = self.add_role_account(2, "13800000002", "Counselor", "咨询师甲")
         self.db.add(
             AppCounselorProfile(
@@ -471,6 +499,15 @@ class DataTransferServiceTests(unittest.TestCase):
                 Note="center:yangpu",
             )
         )
+        self.db.add(
+            AppCaseRecord(
+                Id=1,
+                ConsultationId=1,
+                CounselorId=counselor.Id,
+                Subjective="已填写主观",
+                CreatedAt=datetime(2026, 8, 12, 16, 30),
+            )
+        )
         self.db.commit()
 
         workbook = load_workbook(
@@ -486,10 +523,22 @@ class DataTransferServiceTests(unittest.TestCase):
         )
         values = list(workbook.active.values)
         self.assertEqual(len(values), 4)
-        self.assertEqual(values[1][5], ORDER_STATUSES[0])
-        self.assertEqual(values[2][5], ORDER_STATUSES[3])
+        headers = list(values[0])
+        self.assertEqual(headers[9], "来访类型")
+        self.assertEqual(headers[10], "收费金额")
+        self.assertEqual(headers[11], "咨询时长")
+        self.assertEqual(headers[12], "咨询记录提交时间")
+        # 按 StartTime 排序：10:00 pending, 12:00 cancelled, 23:59 done+record
+        self.assertEqual(values[1][5], ORDER_STATUS_PENDING)
+        self.assertEqual(values[1][9], "正价")
+        self.assertEqual(values[1][11], 60)
+        self.assertEqual(values[2][5], ORDER_STATUS_CANCELLED)
         self.assertEqual(values[3][0], "ORDER-EXPORT")
-        self.assertEqual(values[3][5], ORDER_STATUSES[1])
+        self.assertEqual(values[3][5], ORDER_STATUS_DONE_WITH_RECORD)
+        self.assertEqual(values[3][10], 600)
+        self.assertEqual(values[3][11], 60)
+        self.assertNotEqual(values[3][12], "")
+        self.assertNotIn(ORDER_STATUS_DONE_NO_RECORD, {values[1][5], values[2][5], values[3][5]})
 
 
 if __name__ == "__main__":

@@ -17,6 +17,8 @@ const INITIAL_OPERATION_FILTERS: OperationFilters = {
   endAt: "",
 };
 
+const WORKBENCH_VISIBLE_ROLES = new Set(["Patient", "Counselor", "Assistant", "Ops"]);
+
 export function OperationLogsScreen() {
   return (
     <AppRoute sectionId="operationLogs">
@@ -26,13 +28,24 @@ export function OperationLogsScreen() {
 }
 
 function OperationLogsScreenContent() {
-  const { clearNotice, refreshKey, showNotice } = useAppRoute();
+  const { clearNotice, currentUser, refreshKey, showNotice } = useAppRoute();
   const [data, setData] = useState<ScreenData>({});
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [filters, setFilters] = useState<OperationFilters>(INITIAL_OPERATION_FILTERS);
   const [draftFilters, setDraftFilters] = useState<OperationFilters>(INITIAL_OPERATION_FILTERS);
   const [listLoading, setListLoading] = useState(false);
+  const viewerRole = currentUser.activeRole || currentUser.roles[0] || null;
+
+  useEffect(() => {
+    if (viewerRole === "Admin") {
+      return;
+    }
+    const clearUnauthorizedRole = (prev: OperationFilters) =>
+      prev.role && !WORKBENCH_VISIBLE_ROLES.has(prev.role) ? { ...prev, role: "" } : prev;
+    setDraftFilters(clearUnauthorizedRole);
+    setFilters(clearUnauthorizedRole);
+  }, [viewerRole]);
 
   const loadData = useCallback(async () => {
     setListLoading(true);
@@ -88,6 +101,7 @@ function OperationLogsScreenContent() {
       onReset={resetFilters}
       onPageChange={setPage}
       onPageSizeChange={changePageSize}
+      viewerRole={viewerRole}
     />
   );
 }

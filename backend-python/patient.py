@@ -778,6 +778,27 @@ def submit_refund_exemption(
     from patient_message_service import notify_patient_refund_exemption_pending
 
     notify_patient_refund_exemption_pending(db, exemption, row)
+    from operation_log_service import record_operation
+
+    record_operation(
+        db,
+        action_type="REFUND_EXEMPTION_SUBMIT",
+        action_label="来访提交退款豁免",
+        summary=(body.reason or "").strip() or "提交豁免申请",
+        actor=current_account,
+        actor_role="Patient",
+        target_type="RefundExemption",
+        target_id=exemption.Id,
+        amount=exemption.Amount,
+        patient_id=current_account.Id,
+        counselor_id=row.CounselorId,
+        order_id=row.OrderId,
+        consultation_id=consultation_id,
+        schedule_id=row.ScheduleId,
+        start_time=row.StartTime,
+        end_time=row.EndTime,
+        status="PENDING",
+    )
     db.commit()
     db.refresh(exemption)
     return RefundExemptionOut(
