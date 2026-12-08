@@ -2076,3 +2076,249 @@ def require_enterprise(enterprise_id: str) -> dict[str, Any]:
         return get_enterprise_by_id(enterprise_id)
     except EnterpriseConfigError as exc:
         raise EnterpriseDataError(str(exc), status_code=404) from exc
+
+
+# ---------------------------------------------------------------------------
+# 企业站管理员（纯只读）视图与导出
+# ---------------------------------------------------------------------------
+
+
+def _admin_alert_code(enterprise_id: str, public_id: str) -> str:
+    digest = hashlib.sha256(f"{enterprise_id}:{public_id}".encode("utf-8")).hexdigest()[:6].upper()
+    return f"EAP-R-{digest}"
+
+
+def _sanitize_admin_annotation(item: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": item.get("id"),
+        "respondentKey": item.get("respondentKey") or "",
+        "respondentName": item.get("respondentName") or "",
+        "tags": list(item.get("tags") or []),
+        "note": item.get("note") or "",
+        "source": item.get("source") or "",
+        "operatorName": item.get("operatorName") or "",
+        "createdAt": item.get("createdAt"),
+    }
+
+
+def _sanitize_admin_follow_up(follow: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    if not isinstance(follow, dict):
+        return None
+    return {
+        "status": follow.get("status") or "pending",
+        "updatedAt": follow.get("updatedAt"),
+    }
+
+
+def build_enterprise_admin_dataset(db: Session, enterprise: dict[str, Any]) -> dict[str, Any]:
+    """企业站管理员（纯只读）数据集。
+
+    - 员工档案保留实名、基本信息、完成进度、学习统计与人工标注；
+    - 风险跟进仅同步只读状态与更新时间，不返回 EAP 内部跟进人/内部备注/历史；
+    - 去除原始答卷 publicId、内部 accountIds 与操作人平台账号 ID，且不暴露逐题答案。
+    """
+    raw = build_enterprise_dataset(db, enterprise)
+    enterprise_id = str(enterprise.get("id") or "")
+
+    reports: list[dict[str, Any]] = []
+    for report in raw["reports"]:
+        code = _admin_alert_code(enterprise_id, str(report.get("publicId") or ""))
+        reports.append(
+            {
+                "id": code,
+                "alertCode": code,
+                "respondentKey": report["respondentKey"],
+                "assessmentId": report["assessmentId"],
+                "assessmentVersion": report["assessmentVersion"],
+                "assessmentTitle": report["assessmentTitle"],
+                "scoringType": report["scoringType"],
+                "completedAt": report["completedAt"],
+                "summary": report["summary"],
+                "resultType": report["resultType"],
+                "score": report["score"],
+                "level": report["level"],
+                "dimensions": report["dimensions"],
+                "autoSeverity": report["autoSeverity"],
+                "severity": report["severity"],
+                "triggers": report["triggers"],
+                "isLatest": report["isLatest"],
+                "followUp": _sanitize_admin_follow_up(report.get("followUp")),
+            }
+        )
+
+    respondents: list[dict[str, Any]] = []
+    for item in raw["respondents"]:
+        respondents.append(
+            {
+                "key": item["key"],
+                "personnel": item["personnel"],
+                "name": item["name"],
+                "empNo": item["empNo"],
+                "displayName": item["displayName"],
+                "info": item["info"],
+                "firstAt": item["firstAt"],
+                "lastAt": item["lastAt"],
+                "reportCount": item["reportCount"],
+                "completedAssessmentIds": item["completedAssessmentIds"],
+                "completedCount": item["completedCount"],
+                "status": item["status"],
+                "severity": item["severity"],
+                "tags": item["tags"],
+                "annotationCount": item["annotationCount"],
+                "lastAnnotatedAt": item["lastAnnotatedAt"],
+                "lastNote": item["lastNote"],
+                "lastNoteBy": item["lastNoteBy"],
+                "lastNoteAt": item["lastNoteAt"],
+                "learning": item["learning"],
+            }
+        )
+
+    return {
+        "enterprise": raw["enterprise"],
+        "generatedAt": raw["generatedAt"],
+        "fields": raw["fields"],
+        "assessments": raw["assessments"],
+        "respondents": respondents,
+        "reports": reports,
+        "roster": raw["roster"],
+        "learning": raw["learning"],
+        "tagLibrary": raw["tagLibrary"],
+        "recentAnnotations": [_sanitize_admin_annotation(item) for item in raw["recentAnnotations"]],
+        "followUpStatuses": raw["followUpStatuses"],
+    }
+
+
+def _respondent_account_ids_for_enterprise(
+    db: Session,
+    enterprise: dict[str, Any],
+    respondent_key: str,
+) -> set[int]:
+    account_ids: set[int] = set()
+    for row, meta in enterprise_report_rows(db, enterprise):
+        if respondent_key_for(meta, int(row.AccountId)) == respondent_key:
+            account_ids.add(int(row.AccountId))
+    return account_ids
+
+
+def enterprise_admin_respondent_detail(
+    db: Session,
+    *,
+    enterprise: dict[str, Any],
+    respondent_key: str,
+) -> dict[str, Any]:
+    """企业站管理员只读单人档案详情（在服务端自行解析本企业归属 accountIds，避免客户端越权传参）。"""
+    key = normalize_respondent_key(respondent_key)
+    enterprise_id = str(enterprise.get("id") or "")
+    account_ids = _respondent_account_ids_for_enterprise(db, enterprise, key)
+
+    if key.startswith("p"):
+        try:
+            personnel_id = int(key[1:])
+        except ValueError as exc:
+            raise EnterpriseDataError("填写者标识无效", status_code=404) from exc
+        exists = (
+            db.query(EnterpriseSitePersonnel.Id)
+            .filter(
+                EnterpriseSitePersonnel.EnterpriseId == enterprise_id,
+                EnterpriseSitePersonnel.Id == personnel_id,
+            )
+            .first()
+        )
+        if not exists and not account_ids:
+            raise EnterpriseDataError("员工档案不存在", status_code=404)
+    elif not account_ids:
+        raise EnterpriseDataError("员工档案不存在", status_code=404)
+
+    detail = respondent_detail(
+        db,
+        enterprise=enterprise,
+        respondent_key=key,
+        account_ids=account_ids,
+    )
+    return {
+        "key": detail["key"],
+        "annotations": [_sanitize_admin_annotation(item) for item in detail["annotations"]],
+        "learningEvents": detail["learningEvents"],
+    }
+
+
+def export_enterprise_admin_xlsx(db: Session, enterprise: dict[str, Any]) -> Response:
+    """企业站管理员只读导出：仅含员工档案汇总与人员表完成情况，不含 EAP 内部跟进备注与逐题答案。"""
+    dataset = build_enterprise_admin_dataset(db, enterprise)
+    fields = [field for field in dataset["fields"] if field["id"] not in {"name", "empNo"}]
+    respondents = {item["key"]: item for item in dataset["respondents"]}
+    workbook = Workbook()
+
+    summary_sheet = workbook.active
+    summary_sheet.title = "员工心理档案汇总"
+    summary_headers = [
+        "姓名",
+        "工号",
+        "站点账号",
+        *[field["label"] for field in fields],
+        "完成量表数",
+        "答卷数",
+        "首次填写",
+        "最近填写",
+        "风险等级",
+        "人工标签",
+        "最新观察记录",
+        "知识库学习次数",
+        "学习时长（分钟）",
+    ]
+    _style_sheet(summary_sheet, summary_headers)
+    for offset, respondent in enumerate(dataset["respondents"], start=2):
+        learning = respondent.get("learning") or {}
+        values = [
+            respondent["name"] or respondent["displayName"],
+            respondent["empNo"],
+            (respondent.get("personnel") or {}).get("username", ""),
+            *[respondent["info"].get(field["id"], "") for field in fields],
+            respondent["completedCount"],
+            respondent["reportCount"],
+            _china_text(respondent["firstAt"]),
+            _china_text(respondent["lastAt"]),
+            SEVERITY_LABELS.get(respondent["severity"] or "", "未分级"),
+            "、".join(respondent["tags"]),
+            respondent["lastNote"],
+            learning.get("views", 0),
+            learning.get("minutes", 0),
+        ]
+        for column, value in enumerate(values, start=1):
+            summary_sheet.cell(offset, column, value)
+
+    if dataset["roster"]:
+        roster_sheet = workbook.create_sheet("人员表完成情况")
+        _style_sheet(roster_sheet, ["站点账号", "工号", "姓名", "完成状态", "完成量表数"])
+        authorized = len(dataset["enterprise"]["assessmentIds"])
+        for offset, person in enumerate(dataset["roster"], start=2):
+            respondent = respondents.get(person["respondentKey"] or "")
+            if respondent is None:
+                status = STATUS_LABELS["todo"]
+                completed = 0
+            else:
+                status = STATUS_LABELS.get(respondent["status"], "")
+                completed = respondent["completedCount"]
+            values = [
+                person["username"],
+                person["empNo"],
+                person["realName"] or (respondent or {}).get("name", ""),
+                status,
+                f"{completed}/{authorized}" if authorized else completed,
+            ]
+            for column, value in enumerate(values, start=1):
+                roster_sheet.cell(offset, column, value)
+
+    output = BytesIO()
+    workbook.save(output)
+    company = re.sub(r'[\\/:*?"<>|]+', "", str(enterprise.get("companyName") or "企业"))[:40] or "企业"
+    filename = f"{company}-企业管理后台档案汇总.xlsx"
+    return Response(
+        content=output.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="enterprise-admin-archive.xlsx"; filename*=UTF-8\'\'{quote(filename)}'
+            )
+        },
+    )

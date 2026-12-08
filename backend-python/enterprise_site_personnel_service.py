@@ -294,6 +294,22 @@ def resolve_personnel_from_authorization(
     return row
 
 
+def require_enterprise_site_admin(
+    db: Session,
+    authorization: Optional[str],
+    slug: str,
+) -> EnterpriseSitePersonnel:
+    """校验当前请求携带本企业有效的企业管理员（role=admin）令牌。"""
+    if not login_required(db, slug):
+        raise HTTPException(status_code=403, detail="该企业站点未启用企业管理后台")
+    person = resolve_personnel_from_authorization(db, authorization, slug)
+    if not person:
+        raise HTTPException(status_code=401, detail="请先使用企业管理员账号登录")
+    if person.Role != ROLE_ADMIN:
+        raise HTTPException(status_code=403, detail="当前账号无企业管理后台访问权限")
+    return person
+
+
 def auth_status(
     db: Session,
     *,

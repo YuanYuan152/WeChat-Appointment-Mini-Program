@@ -55,6 +55,7 @@ from enterprise_site_personnel_service import (
     login_required as site_login_required,
     personnel_summaries_by_enterprise_id,
     personnel_summary,
+    require_enterprise_site_admin,
     resolve_personnel_from_authorization,
     sync_personnel_enterprise_slug,
 )
@@ -69,7 +70,10 @@ from config import settings
 from database import get_db
 from enterprise_data_service import (
     EnterpriseDataError,
+    build_enterprise_admin_dataset,
+    enterprise_admin_respondent_detail,
     enterprise_visitor_openid,
+    export_enterprise_admin_xlsx,
     normalize_visitor_key,
     record_learning_event,
     report_structure,
@@ -645,6 +649,64 @@ def put_enterprise_onboarding_progress(
         ) from exc
     except OnboardingProgressError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@public_router.get("/{slug}/admin/dataset", summary="企业站管理员只读数据总览与档案集")
+def get_enterprise_site_admin_dataset(
+    slug: str,
+    response: Response,
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    try:
+        enterprise = get_enterprise_by_slug(slug)
+    except EnterpriseConfigError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    require_enterprise_site_admin(db, authorization, enterprise["slug"])
+    response.headers["Cache-Control"] = "no-store"
+    return build_enterprise_admin_dataset(db, enterprise)
+
+
+@public_router.get(
+    "/{slug}/admin/respondents/{respondent_key}",
+    summary="企业站管理员只读员工档案详情（标注与知识库学习记录）",
+)
+def get_enterprise_site_admin_respondent(
+    slug: str,
+    respondent_key: str,
+    response: Response,
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    try:
+        enterprise = get_enterprise_by_slug(slug)
+    except EnterpriseConfigError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    require_enterprise_site_admin(db, authorization, enterprise["slug"])
+    try:
+        detail = enterprise_admin_respondent_detail(
+            db,
+            enterprise=enterprise,
+            respondent_key=respondent_key,
+        )
+    except EnterpriseDataError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    response.headers["Cache-Control"] = "no-store"
+    return detail
+
+
+@public_router.get("/{slug}/admin/export", summary="企业站管理员只读导出档案汇总 Excel")
+def export_enterprise_site_admin_data(
+    slug: str,
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    try:
+        enterprise = get_enterprise_by_slug(slug)
+    except EnterpriseConfigError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    require_enterprise_site_admin(db, authorization, enterprise["slug"])
+    return export_enterprise_admin_xlsx(db, enterprise)
 
 
 def register_assessment_enterprise_admin_routes(
