@@ -600,20 +600,22 @@ def _dimension_result(definition: dict[str, Any], answers: dict[str, Any]):
             formula_error="维度计算公式无效",
         )
         range_item = _find_range(score, dimension.get("scoreRanges"))
-        dimensions.append(
-            {
-                "id": dimension["id"],
-                "title": dimension["title"],
-                "score": score,
-                "level": range_item.get("level", "未知") if range_item else "未知",
-                "description": _range_result_text(range_item)[0],
-                "visitorDescription": _range_result_text(range_item)[0],
-                "analystDescription": _range_result_text(range_item)[1],
-                "suggestions": (
-                    list(range_item.get("suggestions", [])) if range_item else []
-                ),
-            }
-        )
+        visitor_description, analyst_description = _range_result_text(range_item)
+        item: dict[str, Any] = {
+            "id": dimension["id"],
+            "title": dimension["title"],
+            "score": score,
+            "level": range_item.get("level", "未知") if range_item else "未知",
+            "description": visitor_description,
+            "visitorDescription": visitor_description,
+            "analystDescription": analyst_description,
+            "suggestions": (
+                list(range_item.get("suggestions", [])) if range_item else []
+            ),
+        }
+        if dimension.get("hidden") is True:
+            item["hidden"] = True
+        dimensions.append(item)
     return {"type": "dimension", "dimensions": dimensions}
 
 
@@ -964,13 +966,124 @@ def _dark_result(definition: dict[str, Any], answers: dict[str, Any]):
     }
 
 
+def _evaluate_total_condition(
+    condition: dict[str, Any],
+    dim_by_id: dict[str, dict[str, Any]],
+) -> bool:
+    dim = dim_by_id.get(str(condition.get("dimensionId") or ""))
+    if dim is None:
+        return False
+    operator = condition.get("operator")
+    if operator == "level":
+        target_levels = {
+            str(item)
+            for item in (condition.get("levels") or [])
+            if isinstance(item, str) and item.strip()
+        }
+        return bool(target_levels) and str(dim.get("level") or "") in target_levels
+    raw_score = dim.get("score")
+    if isinstance(raw_score, bool) or not isinstance(raw_score, (int, float)):
+        return False
+    score = float(raw_score)
+    if operator == "between":
+        low, high = condition.get("min"), condition.get("max")
+        if (
+            low is None
+            or high is None
+            or isinstance(low, bool)
+            or isinstance(high, bool)
+            or not isinstance(low, (int, float))
+            or not isinstance(high, (int, float))
+        ):
+            return False
+        return float(low) <= score <= float(high)
+    threshold = condition.get("value")
+    if threshold is None or isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
+        return False
+    target = float(threshold)
+    if operator == "gt":
+        return score > target
+    if operator == "gte":
+        return score >= target
+    if operator == "lt":
+        return score < target
+    if operator == "lte":
+        return score <= target
+    if operator == "eq":
+        return math.isclose(score, target, rel_tol=0.0, abs_tol=1e-9)
+    return False
+
+
+def _conditional_total_result(
+    block: dict[str, Any],
+    dimensions: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    dim_by_id = {
+        str(item["id"]): item
+        for item in dimensions
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
+    }
+    title = str(block.get("title") or "总分")
+    for raw_rule in block.get("rules") or []:
+        if not isinstance(raw_rule, dict):
+            continue
+        conditions = [
+            cond for cond in (raw_rule.get("conditions") or []) if isinstance(cond, dict)
+        ]
+        if not conditions:
+            continue
+        match_mode = raw_rule.get("match", "all")
+        matched = (
+            any(_evaluate_total_condition(cond, dim_by_id) for cond in conditions)
+            if match_mode == "any"
+            else all(_evaluate_total_condition(cond, dim_by_id) for cond in conditions)
+        )
+        if matched:
+            visitor_description, analyst_description = _range_result_text(raw_rule)
+            return {
+                "title": title,
+                "mode": "conditional",
+                "score": None,
+                "level": str(raw_rule.get("level") or "未知"),
+                "ruleId": str(raw_rule.get("id") or ""),
+                "description": visitor_description,
+                "visitorDescription": visitor_description,
+                "analystDescription": analyst_description,
+                "suggestions": list(raw_rule.get("suggestions", [])),
+            }
+    fallback = block.get("fallback")
+    if isinstance(fallback, dict) and str(fallback.get("level") or "").strip():
+        visitor_description, analyst_description = _range_result_text(fallback)
+        return {
+            "title": title,
+            "mode": "conditional",
+            "score": None,
+            "level": str(fallback.get("level")).strip(),
+            "ruleId": None,
+            "description": visitor_description,
+            "visitorDescription": visitor_description,
+            "analystDescription": analyst_description,
+            "suggestions": list(fallback.get("suggestions", [])),
+        }
+    return None
+
+
 def _total_result(
-    definition: dict[str, Any], answers: dict[str, Any]
+    definition: dict[str, Any],
+    answers: dict[str, Any],
+    dimensions: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
     """多维度量表的总分（来访端可见）。"""
     block = definition.get("totalScore")
     if not isinstance(block, dict):
         return None
+    if block.get("calculationMode") == "conditional":
+        resolved_dimensions = (
+            dimensions
+            if isinstance(dimensions, list)
+            else (_dimension_result(definition, answers).get("dimensions") or [])
+        )
+        return _conditional_total_result(block, resolved_dimensions)
     score = _calculation_score(
         definition,
         answers,
@@ -1173,7 +1286,7 @@ def _calculate_effective_result(
         raise AssessmentAnswerError("量表计分类型不受支持")
     result = calculator(definition, answers)
     if scoring_type == "dimension":
-        total = _total_result(definition, answers)
+        total = _total_result(definition, answers, result.get("dimensions"))
         if total is not None:
             result["total"] = total
     risk = _risk_result(definition, answers, result)
@@ -1285,16 +1398,28 @@ def assessment_result_summary(result: dict[str, Any]) -> str:
     if result_type == "dimension":
         if result.get("summary"):
             return str(result["summary"])
-        dimensions = result.get("dimensions") or []
+        dimensions = [
+            item
+            for item in (result.get("dimensions") or [])
+            if isinstance(item, dict) and not item.get("hidden")
+        ]
         total = result.get("total")
         total_text = ""
         if isinstance(total, dict):
-            total_score = total.get("score", 0)
-            if isinstance(total_score, float) and total_score.is_integer():
-                total_score = int(total_score)
-            total_text = (
-                f"{total.get('title') or '总分'} {total.get('level', '')}（{total_score} 分）"
-            )
+            raw_total_score = total.get("score")
+            if raw_total_score is None:
+                total_text = (
+                    f"{total.get('title') or '总分'} {total.get('level', '')}".strip()
+                )
+            else:
+                total_score = raw_total_score
+                if isinstance(total_score, float) and total_score.is_integer():
+                    total_score = int(total_score)
+                total_text = (
+                    f"{total.get('title') or '总分'} {total.get('level', '')}（{total_score} 分）"
+                )
+        if not dimensions:
+            return total_text or "已完成测评"
         if len(dimensions) == 1:
             item = dimensions[0]
             single = f"{item.get('title', '')}：{item.get('level', '')}"

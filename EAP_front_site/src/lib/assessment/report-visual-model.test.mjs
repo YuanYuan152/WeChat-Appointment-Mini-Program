@@ -186,3 +186,62 @@ test("aas match marks the attachment style cell", () => {
   assert.deepEqual(active.map((cell) => [cell.id, cell.column, cell.row]), [["secure", 1, 0]]);
   assert.equal(model.match.map.cells.find((cell) => cell.id === "dismissive").title, "冷漠型");
 });
+
+test("hidden dimensions are excluded from visualization and conditional total renders without numeric score", () => {
+  const assessment = {
+    scoringType: "dimension",
+    dimensions: [
+      { id: "closeness", title: "亲近依赖", hidden: true, scoreRanges: [range(1, 5, "一般")] },
+      { id: "anxiety", title: "焦虑", hidden: true, scoreRanges: [range(1, 5, "一般")] },
+      { id: "communication", title: "沟通舒适度", scoreRanges: [range(1, 5, "良好")] },
+    ],
+    totalScore: {
+      title: "依恋类型",
+      intro: "由亲近依赖与焦虑组合判定",
+      calculationMode: "conditional",
+    },
+  };
+  const result = {
+    type: "dimension",
+    dimensions: [
+      { id: "closeness", title: "亲近依赖", score: 3.8, level: "一般", hidden: true, suggestions: ["隐藏维度建议不应展示"] },
+      { id: "anxiety", title: "焦虑", score: 4.2, level: "一般", hidden: true, suggestions: [] },
+      { id: "communication", title: "沟通舒适度", score: 4.0, level: "良好", suggestions: ["保持坦诚交流"] },
+    ],
+    total: {
+      title: "依恋类型",
+      mode: "conditional",
+      score: null,
+      level: "先占型",
+      visitorDescription: "你在亲密关系中渴望高度亲近，同时伴随较高担忧。",
+      suggestions: ["觉察关系中的焦虑信号"],
+    },
+  };
+
+  const partialModel = visual.buildReportVisualModel(assessment, result);
+  assert.equal(partialModel.hero.conditional, true);
+  assert.equal(partialModel.hero.title, "依恋类型");
+  assert.equal(partialModel.hero.level, "先占型");
+  assert.deepEqual(partialModel.hero.bands, []);
+  assert.equal(partialModel.groups.length, 1);
+  assert.deepEqual(partialModel.groups[0].items.map((item) => item.id), ["communication"]);
+  assert.equal(partialModel.overview, "none");
+  assert.deepEqual(
+    visual.collectVisualSuggestions(partialModel),
+    ["觉察关系中的焦虑信号", "保持坦诚交流"],
+  );
+
+  // 全部维度隐藏时，groups / radar / bars 均为空，仅保留条件总分 hero
+  const allHiddenAssessment = {
+    ...assessment,
+    dimensions: assessment.dimensions.map((d) => ({ ...d, hidden: true })),
+  };
+  const allHiddenModel = visual.buildReportVisualModel(allHiddenAssessment, result);
+  assert.equal(allHiddenModel.groups.length, 0);
+  assert.equal(allHiddenModel.overview, "none");
+  assert.deepEqual(allHiddenModel.radar, []);
+  assert.deepEqual(allHiddenModel.bars, []);
+  assert.equal(allHiddenModel.hero.conditional, true);
+  assert.equal(allHiddenModel.hero.level, "先占型");
+  assert.deepEqual(visual.collectVisualSuggestions(allHiddenModel), ["觉察关系中的焦虑信号"]);
+});

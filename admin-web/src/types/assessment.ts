@@ -178,6 +178,8 @@ export interface AssessmentDimension {
   id: string;
   title: string;
   intro?: string;
+  /** 为 true 时自有 EAP 与定制化 EAP 可视化不展示该维度，管理后台保持显示（默认 false）。 */
+  hidden?: boolean;
   questionIds: string[];
   reverseQuestionIds?: string[];
   calculationMode?: "simple" | "formula";
@@ -197,12 +199,61 @@ export interface AssessmentScoreCalculation {
   formula?: string;
 }
 
-/** 多维度量表的总分：来访端结果页会展示。 */
-export interface AssessmentTotalScore extends AssessmentScoreCalculation {
+export type AssessmentTotalConditionOperator =
+  | "gt"
+  | "gte"
+  | "lt"
+  | "lte"
+  | "eq"
+  | "between"
+  | "level";
+
+export type AssessmentTotalRuleMatch = "all" | "any";
+
+export interface AssessmentTotalScoreCondition {
+  dimensionId: string;
+  operator: AssessmentTotalConditionOperator;
+  /** gt / gte / lt / lte / eq 比较阈值 */
+  value?: number | null;
+  /** between 区间下限（含） */
+  min?: number | null;
+  /** between 区间上限（含） */
+  max?: number | null;
+  /** level 命中的维度结果等级列表 */
+  levels?: string[];
+}
+
+export interface AssessmentTotalConditionFallback {
+  level: string;
+  visitorDescription: string;
+  analystDescription: string;
+  suggestions: string[];
+}
+
+export interface AssessmentTotalConditionRule extends AssessmentTotalConditionFallback {
+  id: string;
+  match: AssessmentTotalRuleMatch;
+  conditions: AssessmentTotalScoreCondition[];
+}
+
+export interface AssessmentNumericTotalScore extends AssessmentScoreCalculation {
   title: string;
   intro?: string;
   scoreRanges: AssessmentScoreRange[];
 }
+
+export interface AssessmentConditionalTotalScore {
+  title: string;
+  intro?: string;
+  calculationMode: "conditional";
+  rules: AssessmentTotalConditionRule[];
+  fallback?: AssessmentTotalConditionFallback;
+}
+
+/** 多维度量表的总分：支持按题目计分或按子维度条件组合计分，来访端结果页会展示。 */
+export type AssessmentTotalScore =
+  | AssessmentNumericTotalScore
+  | AssessmentConditionalTotalScore;
 
 /** 风险分级，与企业定制数据管理的风险等级一致。 */
 export type AssessmentRiskSeverity = "high" | "mid" | "watch" | "ok";

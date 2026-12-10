@@ -263,6 +263,16 @@ function drawScoreBlock(
 
   cursor.y = rowTop + Math.max(20, badgeH + 4);
 
+  if (item.conditional) {
+    ctx.font = `400 11px "Microsoft YaHei","PingFang SC",sans-serif`;
+    ctx.fillStyle = "#6b6560";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.fillText(`判定结果：${level}`, x, cursor.y);
+    cursor.y += 18;
+    return;
+  }
+
   ctx.font = `400 11px "Microsoft YaHei","PingFang SC",sans-serif`;
   ctx.fillStyle = "#6b6560";
   ctx.textAlign = "left";

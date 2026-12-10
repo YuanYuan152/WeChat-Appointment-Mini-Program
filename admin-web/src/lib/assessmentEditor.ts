@@ -1,7 +1,9 @@
 import type {
+  AssessmentConditionalTotalScore,
   AssessmentDefinition,
   AssessmentDemographicQuestion,
   AssessmentDimension,
+  AssessmentNumericTotalScore,
   AssessmentOption,
   AssessmentOptionFollowUp,
   AssessmentQuestion,
@@ -24,7 +26,12 @@ import type {
   AssessmentScoringVariantCondition,
   AssessmentScoringVariantScoring,
   AssessmentSourceReport,
+  AssessmentTotalConditionFallback,
+  AssessmentTotalConditionOperator,
+  AssessmentTotalConditionRule,
+  AssessmentTotalRuleMatch,
   AssessmentTotalScore,
+  AssessmentTotalScoreCondition,
   AssessmentValidationIssue,
   LegacyAssessmentRiskDimension,
 } from "@/types/assessment";
@@ -268,25 +275,152 @@ function normalizeScoreRanges(
   return ranges.map((range) => normalizeScoreRange(range));
 }
 
+export function isConditionalTotalScore(
+  total: AssessmentTotalScore | undefined | null,
+): total is AssessmentConditionalTotalScore {
+  return Boolean(total && total.calculationMode === "conditional");
+}
+
+type ConditionalOutcomeInput = Partial<AssessmentTotalConditionFallback> & {
+  description?: unknown;
+};
+
+function normalizeConditionalOutcome(
+  outcome: ConditionalOutcomeInput,
+): AssessmentTotalConditionFallback {
+  const visitorDescription = rangeText(outcome, "visitorDescription");
+  const analystDescription = rangeText(outcome, "analystDescription");
+  return {
+    level: typeof outcome.level === "string" ? outcome.level : "",
+    visitorDescription,
+    analystDescription,
+    suggestions: Array.isArray(outcome.suggestions)
+      ? outcome.suggestions.filter((item): item is string => typeof item === "string")
+      : [],
+  };
+}
+
+const VALID_TOTAL_CONDITION_OPERATORS = new Set<AssessmentTotalConditionOperator>([
+  "gt",
+  "gte",
+  "lt",
+  "lte",
+  "eq",
+  "between",
+  "level",
+]);
+
+function normalizeTotalCondition(
+  raw: Partial<AssessmentTotalScoreCondition>,
+): AssessmentTotalScoreCondition {
+  const operator: AssessmentTotalConditionOperator =
+    typeof raw.operator === "string" &&
+    VALID_TOTAL_CONDITION_OPERATORS.has(raw.operator as AssessmentTotalConditionOperator)
+      ? (raw.operator as AssessmentTotalConditionOperator)
+      : "gt";
+  const dimensionId = typeof raw.dimensionId === "string" ? raw.dimensionId : "";
+  if (operator === "between") {
+    const min = finiteScoreBound(raw.min);
+    const max = finiteScoreBound(raw.max);
+    return {
+      dimensionId,
+      operator,
+      ...(min !== null ? { min } : {}),
+      ...(max !== null ? { max } : {}),
+    };
+  }
+  if (operator === "level") {
+    const levels = Array.isArray(raw.levels)
+      ? raw.levels.filter((item): item is string => typeof item === "string" && Boolean(item.trim()))
+      : [];
+    return { dimensionId, operator, levels };
+  }
+  const value = finiteScoreBound(raw.value);
+  return {
+    dimensionId,
+    operator,
+    ...(value !== null ? { value } : {}),
+  };
+}
+
+function normalizeConditionalTotalScore(
+  total: AssessmentConditionalTotalScore,
+): AssessmentConditionalTotalScore {
+  const rawRules = Array.isArray(total.rules) ? total.rules : [];
+  const rules: AssessmentTotalConditionRule[] = rawRules.map((rawRule, index) => {
+    const outcome = normalizeConditionalOutcome(
+      (isPlainObject(rawRule) ? rawRule : {}) as ConditionalOutcomeInput,
+    );
+    const match: AssessmentTotalRuleMatch = rawRule?.match === "any" ? "any" : "all";
+    const conditions = Array.isArray(rawRule?.conditions)
+      ? rawRule.conditions.map((cond) =>
+          normalizeTotalCondition(isPlainObject(cond) ? cond : {}),
+        )
+      : [];
+    return {
+      id:
+        typeof rawRule?.id === "string" && rawRule.id.trim()
+          ? rawRule.id.trim()
+          : `rule-${index + 1}`,
+      match,
+      conditions,
+      ...outcome,
+    };
+  });
+  const normalized: AssessmentConditionalTotalScore = {
+    title: typeof total.title === "string" ? total.title : "总分",
+    ...(total.intro !== undefined ? { intro: total.intro } : {}),
+    calculationMode: "conditional",
+    rules,
+  };
+  if (isPlainObject(total.fallback)) {
+    normalized.fallback = normalizeConditionalOutcome(
+      total.fallback as ConditionalOutcomeInput,
+    );
+  }
+  return normalized;
+}
+
+function normalizeDimensionItem(dimension: AssessmentDimension): AssessmentDimension {
+  const { hidden, ...rest } = dimension;
+  return {
+    ...rest,
+    ...(hidden === true ? { hidden: true } : {}),
+    scoreRanges: normalizeScoreRanges(dimension.scoreRanges) || dimension.scoreRanges,
+  };
+}
+
 /** 总分区间、维度区间、多维总分区间统一成当前写法（默认方案和计分方案共用）。 */
 function normalizeScoringRangeFields<
-  T extends Pick<AssessmentDefinition, "scoreRanges" | "dimensions" | "totalScore">,
+  T extends Pick<
+    AssessmentDefinition,
+    "scoreRanges" | "dimensions" | "totalScore" | "sourceReports"
+  >,
 >(target: T): T {
   const next = { ...target };
   if (Array.isArray(next.scoreRanges)) {
     next.scoreRanges = normalizeScoreRanges(next.scoreRanges);
   }
   if (Array.isArray(next.dimensions)) {
-    next.dimensions = next.dimensions.map((dimension) => ({
-      ...dimension,
-      scoreRanges: normalizeScoreRanges(dimension.scoreRanges) || dimension.scoreRanges,
+    next.dimensions = next.dimensions.map(normalizeDimensionItem);
+  }
+  if (Array.isArray(next.sourceReports)) {
+    next.sourceReports = next.sourceReports.map((report) => ({
+      ...report,
+      ...(Array.isArray(report.dimensions)
+        ? { dimensions: report.dimensions.map(normalizeDimensionItem) }
+        : {}),
     }));
   }
-  if (next.totalScore && Array.isArray(next.totalScore.scoreRanges)) {
-    next.totalScore = {
-      ...next.totalScore,
-      scoreRanges: normalizeScoreRanges(next.totalScore.scoreRanges),
-    };
+  if (next.totalScore) {
+    if (isConditionalTotalScore(next.totalScore)) {
+      next.totalScore = normalizeConditionalTotalScore(next.totalScore);
+    } else if (Array.isArray(next.totalScore.scoreRanges)) {
+      next.totalScore = {
+        ...next.totalScore,
+        scoreRanges: normalizeScoreRanges(next.totalScore.scoreRanges) || next.totalScore.scoreRanges,
+      };
+    }
   }
   return next;
 }
@@ -1707,6 +1841,13 @@ export function validateAssessmentDefinition(
             severity: "error",
           });
         }
+        if (dimension.hidden !== undefined && typeof dimension.hidden !== "boolean") {
+          issues.push({
+            path: `${path}.hidden`,
+            message: "维度隐藏设置必须是布尔值",
+            severity: "error",
+          });
+        }
         const calculationMode = dimension.calculationMode ?? "simple";
         if (!["simple", "formula"].includes(calculationMode)) {
           issues.push({
@@ -2356,7 +2497,7 @@ export function syncComposedSourceReports(
       [...questionIds].every((id) => selected.has(id));
     const simpleSum =
       (only.calculationMode || "simple") !== "formula" && (only.aggregate || "sum") === "sum";
-    if (coversAll && simpleSum) {
+    if (coversAll && simpleSum && !only.hidden && !isConditionalTotalScore(definition.totalScore)) {
       return {
         ...definition,
         scoringType: "sum",
@@ -2640,9 +2781,23 @@ function choiceOptionQuestionMap(definition: AssessmentDefinition): Map<string, 
   return map;
 }
 
+export const TOTAL_CONDITION_OPERATOR_OPTIONS: ReadonlyArray<{
+  value: AssessmentTotalConditionOperator;
+  label: string;
+  symbol: string;
+}> = [
+  { value: "gt", label: "大于 (>)", symbol: ">" },
+  { value: "gte", label: "大于等于 (≥)", symbol: "≥" },
+  { value: "lt", label: "小于 (<)", symbol: "<" },
+  { value: "lte", label: "小于等于 (≤)", symbol: "≤" },
+  { value: "eq", label: "等于 (=)", symbol: "=" },
+  { value: "between", label: "分数区间 [最低, 最高]", symbol: "介于" },
+  { value: "level", label: "命中维度区间等级", symbol: "处于" },
+];
+
 export function createDefaultTotalScore(
   definition: AssessmentDefinition,
-): AssessmentTotalScore {
+): AssessmentNumericTotalScore {
   const questionIds = definition.questions.map((question) => question.id);
   return {
     title: "总分",
@@ -2653,6 +2808,93 @@ export function createDefaultTotalScore(
     aggregate: "sum",
     scoreRanges: createDefaultScoreRanges(definition.questions, questionIds),
   };
+}
+
+export function createTotalScoreCondition(
+  dimensionId = "",
+  operator: AssessmentTotalConditionOperator = "gt",
+): AssessmentTotalScoreCondition {
+  if (operator === "between") {
+    return { dimensionId, operator, min: 0, max: 3 };
+  }
+  if (operator === "level") {
+    return { dimensionId, operator, levels: [] };
+  }
+  return { dimensionId, operator, value: 3 };
+}
+
+export function createTotalConditionRule(
+  existingIds: Iterable<string>,
+  defaultDimensionIds: string[] = [],
+): AssessmentTotalConditionRule {
+  const seededIds = defaultDimensionIds.length > 0 ? defaultDimensionIds.slice(0, 2) : [""];
+  return {
+    id: nextRiskRuleId("rule", existingIds),
+    match: "all",
+    conditions: seededIds.map((id) => createTotalScoreCondition(id)),
+    level: "",
+    visitorDescription: "",
+    analystDescription: "",
+    suggestions: [],
+  };
+}
+
+export function createDefaultConditionalTotalScore(
+  definition: AssessmentDefinition,
+  title = "总分",
+  intro = "",
+): AssessmentConditionalTotalScore {
+  const dimensions = getTotalConditionDimensions(definition);
+  const dimIds = dimensions.map((item) => item.id);
+  return {
+    title: title || "总分",
+    intro,
+    calculationMode: "conditional",
+    rules: [createTotalConditionRule([], dimIds)],
+  };
+}
+
+/** 条件计分总分可引用的维度列表（兼容组合量表）。 */
+export function getTotalConditionDimensions(
+  definition: AssessmentDefinition,
+): RiskDimensionSource[] {
+  return getRiskDimensionSources(definition).filter(
+    (source) => source.id !== RISK_TOTAL_SOURCE_ID,
+  );
+}
+
+export function formatTotalConditionSummary(
+  condition: AssessmentTotalScoreCondition,
+  dimensionNames: ReadonlyMap<string, string>,
+): string {
+  const name =
+    dimensionNames.get(condition.dimensionId) || condition.dimensionId || "未选维度";
+  if (condition.operator === "between") {
+    const low = condition.min ?? "?";
+    const high = condition.max ?? "?";
+    return `${name} 介于 ${low}–${high}`;
+  }
+  if (condition.operator === "level") {
+    const levels = (condition.levels || []).filter(Boolean);
+    return `${name} 处于「${levels.join(" / ") || "未选区间"}」`;
+  }
+  const symbol =
+    TOTAL_CONDITION_OPERATOR_OPTIONS.find((item) => item.value === condition.operator)?.symbol ??
+    condition.operator;
+  return `${name} ${symbol} ${condition.value ?? "?"}`;
+}
+
+export function formatTotalConditionRuleSummary(
+  rule: AssessmentTotalConditionRule,
+  dimensionNames: ReadonlyMap<string, string>,
+): string {
+  if (!rule.conditions?.length) {
+    return "未设置条件";
+  }
+  const joiner = rule.match === "any" ? " ，或 " : " ，且 ";
+  return rule.conditions
+    .map((condition) => formatTotalConditionSummary(condition, dimensionNames))
+    .join(joiner);
 }
 
 export function createDefaultRiskDimension(): AssessmentRiskDimension {
@@ -2920,11 +3162,36 @@ export function getRiskDimensionSources(definition: AssessmentDefinition): RiskD
       }),
     );
     if (effective.totalScore) {
-      sources.push({
-        id: RISK_TOTAL_SOURCE_ID,
-        title: effective.totalScore.title || "总分",
-        ranges: toRanges(effective.totalScore.scoreRanges),
-      });
+      if (isConditionalTotalScore(effective.totalScore)) {
+        const seen = new Set<string>();
+        const ranges: Array<{ min: number | null; max: number | null; level: string }> = [];
+        for (const rule of effective.totalScore.rules ?? []) {
+          const level = typeof rule.level === "string" ? rule.level.trim() : "";
+          if (level && !seen.has(level)) {
+            seen.add(level);
+            ranges.push({ min: null, max: null, level });
+          }
+        }
+        const fallbackLevel =
+          typeof effective.totalScore.fallback?.level === "string"
+            ? effective.totalScore.fallback.level.trim()
+            : "";
+        if (fallbackLevel && !seen.has(fallbackLevel)) {
+          seen.add(fallbackLevel);
+          ranges.push({ min: null, max: null, level: fallbackLevel });
+        }
+        sources.push({
+          id: RISK_TOTAL_SOURCE_ID,
+          title: effective.totalScore.title || "总分",
+          ranges,
+        });
+      } else {
+        sources.push({
+          id: RISK_TOTAL_SOURCE_ID,
+          title: effective.totalScore.title || "总分",
+          ranges: toRanges(effective.totalScore.scoreRanges),
+        });
+      }
     }
     return sources;
   }
@@ -3050,7 +3317,7 @@ function getExtraScoreCoverageSummaries(
   }
   const summaries: AssessmentScoreCoverageSummary[] = [];
   const total = definition.totalScore;
-  if (definition.scoringType === "dimension" && total) {
+  if (definition.scoringType === "dimension" && total && !isConditionalTotalScore(total)) {
     const summary = getCalculationCoverageSummary(
       definition,
       total,
@@ -3153,6 +3420,191 @@ function validateCalculationBlock(
   }
 }
 
+function validateConditionalTotalOutcome(
+  outcome: AssessmentTotalConditionFallback,
+  path: string,
+  label: string,
+  issues: AssessmentValidationIssue[],
+): void {
+  if (!outcome.level?.trim()) {
+    issues.push({
+      path: `${path}.level`,
+      message: `请填写${label}的结果等级`,
+      severity: "error",
+    });
+  }
+  if (!outcome.visitorDescription?.trim()) {
+    issues.push({
+      path: `${path}.visitorDescription`,
+      message: `请填写${label}的面向来访结果说明`,
+      severity: "error",
+    });
+  }
+  if (!outcome.analystDescription?.trim()) {
+    issues.push({
+      path: `${path}.analystDescription`,
+      message: `请填写${label}的面向分析方结果说明`,
+      severity: "error",
+    });
+  }
+  if (
+    !Array.isArray(outcome.suggestions) ||
+    outcome.suggestions.some((item) => typeof item !== "string" || !item.trim())
+  ) {
+    issues.push({
+      path: `${path}.suggestions`,
+      message: `${label}的建议内容不能包含空行`,
+      severity: "error",
+    });
+  }
+}
+
+function validateConditionalTotalScore(
+  total: AssessmentConditionalTotalScore,
+  definition: AssessmentDefinition,
+  issues: AssessmentValidationIssue[],
+): void {
+  const rules = Array.isArray(total.rules) ? total.rules : [];
+  if (rules.length === 0) {
+    issues.push({
+      path: "totalScore.rules",
+      message: "条件计分至少需要一条判定规则",
+      severity: "error",
+    });
+    return;
+  }
+  const dimensionSources = new Map(
+    getTotalConditionDimensions(definition).map((source) => [source.id, source]),
+  );
+  addDuplicateIssues(
+    rules.map((rule, index) => ({
+      id: rule.id,
+      path: `totalScore.rules[${index}].id`,
+    })),
+    issues,
+    "条件计分规则 ID 重复",
+  );
+  rules.forEach((rule, ruleIndex) => {
+    const rulePath = `totalScore.rules[${ruleIndex}]`;
+    const ruleLabel = `总分第 ${ruleIndex + 1} 条条件规则`;
+    if (!rule.id || !STABLE_ID_PATTERN.test(rule.id)) {
+      issues.push({
+        path: `${rulePath}.id`,
+        message: `${ruleLabel}的 ID 格式不合法`,
+        severity: "error",
+      });
+    }
+    if (rule.match !== "all" && rule.match !== "any") {
+      issues.push({
+        path: `${rulePath}.match`,
+        message: `${ruleLabel}的组合方式不合法`,
+        severity: "error",
+      });
+    }
+    validateConditionalTotalOutcome(rule, rulePath, ruleLabel, issues);
+    const conditions = Array.isArray(rule.conditions) ? rule.conditions : [];
+    if (conditions.length === 0) {
+      issues.push({
+        path: `${rulePath}.conditions`,
+        message: `${ruleLabel}至少需要一个维度条件`,
+        severity: "error",
+      });
+      return;
+    }
+    conditions.forEach((cond, condIndex) => {
+      const condPath = `${rulePath}.conditions[${condIndex}]`;
+      const condLabel = `${ruleLabel}第 ${condIndex + 1} 个条件`;
+      if (!cond.dimensionId) {
+        issues.push({
+          path: `${condPath}.dimensionId`,
+          message: `${condLabel}请选择子维度`,
+          severity: "error",
+        });
+        return;
+      }
+      const source = dimensionSources.get(cond.dimensionId);
+      if (!source) {
+        issues.push({
+          path: `${condPath}.dimensionId`,
+          message: `${condLabel}引用的维度不存在：${cond.dimensionId}`,
+          severity: "error",
+        });
+        return;
+      }
+      if (!VALID_TOTAL_CONDITION_OPERATORS.has(cond.operator)) {
+        issues.push({
+          path: `${condPath}.operator`,
+          message: `${condLabel}的判断条件不合法`,
+          severity: "error",
+        });
+        return;
+      }
+      if (cond.operator === "between") {
+        const low = finiteScoreBound(cond.min);
+        const high = finiteScoreBound(cond.max);
+        if (low === null || high === null) {
+          issues.push({
+            path: condPath,
+            message: `${condLabel}请填写区间最低分和最高分`,
+            severity: "error",
+          });
+        } else if (low > high) {
+          issues.push({
+            path: condPath,
+            message: `${condLabel}的区间最低分不能大于最高分`,
+            severity: "error",
+          });
+        }
+      } else if (cond.operator === "level") {
+        const levels = Array.isArray(cond.levels) ? cond.levels : [];
+        if (levels.length === 0) {
+          issues.push({
+            path: `${condPath}.levels`,
+            message: `${condLabel}请至少选择一个维度区间等级`,
+            severity: "error",
+          });
+          return;
+        }
+        const available = new Set(source.ranges.map((item) => item.level).filter(Boolean));
+        levels.forEach((level) => {
+          if (!available.has(level)) {
+            issues.push({
+              path: `${condPath}.levels`,
+              message: `${condLabel}引用的维度区间已不存在：${level || "（空）"}`,
+              severity: "error",
+            });
+          }
+        });
+      } else if (finiteScoreBound(cond.value) === null) {
+        issues.push({
+          path: `${condPath}.value`,
+          message: `${condLabel}请填写比较分值`,
+          severity: "error",
+        });
+      }
+    });
+  });
+
+  if (total.fallback) {
+    validateConditionalTotalOutcome(
+      total.fallback,
+      "totalScore.fallback",
+      "总分默认结果",
+      issues,
+    );
+  } else {
+    const dims = definition.dimensions ?? [];
+    if (dims.length > 0 && dims.every((dim) => dim.hidden === true)) {
+      issues.push({
+        path: "totalScore.fallback",
+        message:
+          "当前所有维度均已隐藏，若存在未命中任何条件规则的得分组合，建议开启默认结果以免来访端无结果展示",
+        severity: "warning",
+      });
+    }
+  }
+}
+
 function validateTotalScore(
   definition: AssessmentDefinition,
   questionIds: Set<string>,
@@ -3176,6 +3628,10 @@ function validateTotalScore(
       message: "请填写总分名称",
       severity: "error",
     });
+  }
+  if (isConditionalTotalScore(total)) {
+    validateConditionalTotalScore(total, definition, issues);
+    return;
   }
   validateCalculationBlock(total, "totalScore", "总分", definition, questionIds, issues);
   validateRanges(total.scoreRanges, "totalScore.scoreRanges", issues);
@@ -3509,7 +3965,7 @@ export function removeQuestionsFromExtras(
       .flatMap((question) => (question.options || []).map((option) => option.id)),
   );
   const next: AssessmentDefinition = { ...definition };
-  if (definition.totalScore) {
+  if (definition.totalScore && !isConditionalTotalScore(definition.totalScore)) {
     next.totalScore = withoutQuestionsInBlock(definition.totalScore, removed, knownQuestionIds);
   }
   if (definition.riskDimension) {
@@ -3557,7 +4013,7 @@ export function renameQuestionInExtras(
     return definition;
   }
   const next: AssessmentDefinition = { ...definition };
-  if (definition.totalScore) {
+  if (definition.totalScore && !isConditionalTotalScore(definition.totalScore)) {
     next.totalScore = renameQuestionInBlock(
       definition.totalScore,
       previousId,
@@ -3619,7 +4075,11 @@ export function syncRiskDimensionReferences(
   next: AssessmentDefinition,
 ): AssessmentDefinition {
   const risk = next.riskDimension;
-  if (!risk || !listRiskRules(risk).some(({ rule }) => rule.type === "dimension")) {
+  const hasDimensionRiskRules = Boolean(
+    risk && listRiskRules(risk).some(({ rule }) => rule.type === "dimension"),
+  );
+  const hasConditionalTotal = isConditionalTotalScore(next.totalScore);
+  if (!hasDimensionRiskRules && !hasConditionalTotal) {
     return next;
   }
   if (
@@ -3632,10 +4092,97 @@ export function syncRiskDimensionReferences(
   ) {
     return next;
   }
+  let updatedDefinition = next;
+  if (
+    hasConditionalTotal &&
+    isConditionalTotalScore(updatedDefinition.totalScore) &&
+    (previous.dimensions !== next.dimensions || previous.sourceReports !== next.sourceReports)
+  ) {
+    const beforeDims = getTotalConditionDimensions(previous);
+    const afterDims = getTotalConditionDimensions(next);
+    if (beforeDims.length === afterDims.length) {
+      const beforeDimIds = new Set(beforeDims.map((source) => source.id));
+      const afterDimIds = new Set(afterDims.map((source) => source.id));
+      const dimIdRenames = new Map<string, string>();
+      const dimLevelRenames = new Map<string, Map<string, string>>();
+      beforeDims.forEach((source, index) => {
+        const current = afterDims[index];
+        if (
+          source.id !== current.id &&
+          !afterDimIds.has(source.id) &&
+          !beforeDimIds.has(current.id)
+        ) {
+          dimIdRenames.set(source.id, current.id);
+        }
+        if (source.ranges.length !== current.ranges.length) {
+          return;
+        }
+        const oldLevels = new Set(source.ranges.map((range) => range.level));
+        const newLevels = new Set(current.ranges.map((range) => range.level));
+        source.ranges.forEach((range, rangeIndex) => {
+          const updatedLevel = current.ranges[rangeIndex].level;
+          if (
+            range.level !== updatedLevel &&
+            !newLevels.has(range.level) &&
+            !oldLevels.has(updatedLevel)
+          ) {
+            const renames = dimLevelRenames.get(current.id) ?? new Map<string, string>();
+            renames.set(range.level, updatedLevel);
+            dimLevelRenames.set(current.id, renames);
+          }
+        });
+      });
+      if (dimIdRenames.size > 0 || dimLevelRenames.size > 0) {
+        const currentTotal = updatedDefinition.totalScore;
+        let totalChanged = false;
+        const rules = currentTotal.rules.map((rule) => {
+          let ruleChanged = false;
+          const conditions = rule.conditions.map((cond) => {
+            const dimensionId = dimIdRenames.get(cond.dimensionId) ?? cond.dimensionId;
+            const renames = dimLevelRenames.get(dimensionId);
+            const levels =
+              cond.operator === "level" && renames && Array.isArray(cond.levels)
+                ? cond.levels.map((level) => renames.get(level) ?? level)
+                : cond.levels;
+            if (
+              dimensionId === cond.dimensionId &&
+              (levels === cond.levels ||
+                (Array.isArray(levels) &&
+                  Array.isArray(cond.levels) &&
+                  levels.every((level, idx) => level === cond.levels![idx])))
+            ) {
+              return cond;
+            }
+            ruleChanged = true;
+            return {
+              ...cond,
+              dimensionId,
+              ...(cond.operator === "level" ? { levels } : {}),
+            };
+          });
+          if (!ruleChanged) {
+            return rule;
+          }
+          totalChanged = true;
+          return { ...rule, conditions };
+        });
+        if (totalChanged) {
+          updatedDefinition = {
+            ...updatedDefinition,
+            totalScore: { ...currentTotal, rules },
+          };
+        }
+      }
+    }
+  }
+
+  if (!hasDimensionRiskRules || !risk) {
+    return updatedDefinition;
+  }
   const before = getRiskDimensionSources(previous);
-  const after = getRiskDimensionSources(next);
+  const after = getRiskDimensionSources(updatedDefinition);
   if (before.length !== after.length) {
-    return next;
+    return updatedDefinition;
   }
   const beforeIds = new Set(before.map((source) => source.id));
   const afterIds = new Set(after.map((source) => source.id));
@@ -3661,7 +4208,7 @@ export function syncRiskDimensionReferences(
     });
   });
   if (idRenames.size === 0 && levelRenames.size === 0) {
-    return next;
+    return updatedDefinition;
   }
   const nextRisk = mapRiskRules(risk, (rule) => {
     if (rule.type !== "dimension") {
@@ -3675,7 +4222,7 @@ export function syncRiskDimensionReferences(
     }
     return { ...rule, dimensionId, levels };
   });
-  return nextRisk === risk ? next : { ...next, riskDimension: nextRisk };
+  return nextRisk === risk ? updatedDefinition : { ...updatedDefinition, riskDimension: nextRisk };
 }
 
 // ---------------------------------------------------------------------------
@@ -3742,7 +4289,11 @@ export function removeQuestionFromReverseLists(
   if (definition.dimensions?.some((dimension) => dimension.reverseQuestionIds?.includes(questionId))) {
     next.dimensions = definition.dimensions.map(withoutInDimension);
   }
-  if (definition.totalScore?.reverseQuestionIds?.includes(questionId)) {
+  if (
+    definition.totalScore &&
+    !isConditionalTotalScore(definition.totalScore) &&
+    definition.totalScore.reverseQuestionIds?.includes(questionId)
+  ) {
     next.totalScore = {
       ...definition.totalScore,
       reverseQuestionIds: drop(definition.totalScore.reverseQuestionIds),

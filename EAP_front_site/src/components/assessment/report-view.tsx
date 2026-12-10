@@ -113,7 +113,13 @@ function ProfileSections({ model }: { model: ReportVisualModel }) {
       {/* 总分单独放最后；未配置总分时不显示 */}
       {model.hero ? (
         <HeroScoreCard
-          caption={model.hero.id === "total" ? "总分" : "综合得分"}
+          caption={
+            model.hero.conditional
+              ? "综合判定"
+              : model.hero.id === "total"
+                ? "总分"
+                : "综合得分"
+          }
           eyebrow="整体结果"
           item={model.hero}
         />

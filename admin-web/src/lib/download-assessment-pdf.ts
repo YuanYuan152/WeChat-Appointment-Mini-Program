@@ -1,5 +1,11 @@
+import {
+  formatTotalConditionRuleSummary,
+  getTotalConditionDimensions,
+  isConditionalTotalScore,
+} from "@/lib/assessmentEditor";
 import { saveCanvasPdf, type CanvasPdfBlock } from "@/lib/canvas-pdf";
 import type {
+  AssessmentConditionalTotalScore,
   AssessmentDefinition,
   AssessmentQuestion,
   AssessmentScoreRange,
@@ -159,7 +165,11 @@ function buildPrimaryResultBlocks(definition: AssessmentDefinition): CanvasPdfBl
           gapAfter: 8,
         });
       }
-      blocks.push(...formatScoreRanges(definition.totalScore.scoreRanges || []));
+      if (isConditionalTotalScore(definition.totalScore)) {
+        blocks.push(...formatConditionalTotalRules(definition, definition.totalScore));
+      } else {
+        blocks.push(...formatScoreRanges(definition.totalScore.scoreRanges || []));
+      }
     }
     appendReportProfiles(blocks, definition);
     return blocks;
@@ -249,6 +259,47 @@ function appendReportProfiles(blocks: CanvasPdfBlock[], definition: AssessmentDe
       gapAfter: 12,
     });
   });
+}
+
+function formatConditionalTotalRules(
+  definition: AssessmentDefinition,
+  total: AssessmentConditionalTotalScore,
+): CanvasPdfBlock[] {
+  const rules = total.rules || [];
+  if (!rules.length && !total.fallback) {
+    return [emptyLine("暂无条件计分结果配置")];
+  }
+  const dimensionNames = new Map(
+    getTotalConditionDimensions(definition).map((source) => [
+      source.id,
+      source.group ? `${source.title}（${source.group}）` : source.title || source.id,
+    ]),
+  );
+  const blocks: CanvasPdfBlock[] = rules.map((rule, index) => ({
+    type: "text" as const,
+    text: [
+      `${index + 1}. ${rule.level?.trim() || "未命名结果"}（条件：${formatTotalConditionRuleSummary(rule, dimensionNames)}）`,
+      `面向来访：${rule.visitorDescription?.trim() || "（暂无）"}`,
+      `面向分析：${rule.analystDescription?.trim() || "（暂无）"}`,
+      ...(rule.suggestions || []).filter(Boolean).map((line) => `建议：${line}`),
+    ].join("\n"),
+    fontSize: 23,
+    gapAfter: 12,
+  }));
+  if (total.fallback) {
+    blocks.push({
+      type: "text",
+      text: [
+        `${rules.length + 1}. ${total.fallback.level?.trim() || "未命名默认结果"}（未命中以上条件时的默认结果）`,
+        `面向来访：${total.fallback.visitorDescription?.trim() || "（暂无）"}`,
+        `面向分析：${total.fallback.analystDescription?.trim() || "（暂无）"}`,
+        ...(total.fallback.suggestions || []).filter(Boolean).map((line) => `建议：${line}`),
+      ].join("\n"),
+      fontSize: 23,
+      gapAfter: 12,
+    });
+  }
+  return blocks;
 }
 
 function formatScoreRanges(ranges: AssessmentScoreRange[]): CanvasPdfBlock[] {

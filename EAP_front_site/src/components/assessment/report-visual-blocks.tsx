@@ -282,7 +282,30 @@ function SuggestionList({ items }: { items: string[] }) {
   );
 }
 
-/** 总分 / 求和得分主卡片：仪表 + 区间刻度 + 解读 + 建议。 */
+function ConditionalHeroBadge({ item, caption }: { item: VisualScore; caption: string }) {
+  const palette = EAP_TONES[item.tone];
+  return (
+    <div className="flex flex-col items-center">
+      <div
+        className="grid h-40 w-40 place-items-center rounded-full border-4 p-4 text-center"
+        style={{ borderColor: palette.color, background: palette.soft }}
+      >
+        <div>
+          <p className="text-xs text-muted-foreground">{caption}</p>
+          <p
+            className="mt-1.5 break-words font-serif text-2xl font-bold leading-snug"
+            style={{ color: palette.text }}
+          >
+            {item.level || "—"}
+          </p>
+          <p className="mt-1 text-[11px] text-muted-foreground">条件组合判定</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 总分 / 求和得分主卡片：仪表 + 区间刻度 + 解读 + 建议（条件计分时展示判定等级）。 */
 export function HeroScoreCard({
   item,
   caption,
@@ -292,18 +315,30 @@ export function HeroScoreCard({
   caption: string;
   eyebrow?: string;
 }) {
-  const sentence = bandSentence(item);
+  const conditional = Boolean(item.conditional);
+  const sentence = conditional ? "" : bandSentence(item);
   return (
     <section className="overflow-hidden rounded-[var(--radius)] border border-border bg-card shadow-sm">
       <div className="grid gap-6 p-6 sm:p-8 md:grid-cols-[minmax(0,280px)_minmax(0,1fr)] md:items-center">
-        <ScoreGauge caption={caption} item={item} />
+        {conditional ? (
+          <ConditionalHeroBadge caption={caption} item={item} />
+        ) : (
+          <ScoreGauge caption={caption} item={item} />
+        )}
         <div className="min-w-0 space-y-4">
           <div>
             {eyebrow ? <p className="text-xs tracking-wide text-muted-foreground">{eyebrow}</p> : null}
-            <h2 className="mt-1 font-serif text-xl font-bold">{item.title}</h2>
+            <div className="mt-1 flex flex-wrap items-center gap-2.5">
+              <h2 className="font-serif text-xl font-bold">{item.title}</h2>
+              {conditional && item.level ? (
+                <LevelPill tone={item.tone}>{item.level}</LevelPill>
+              ) : null}
+            </div>
             {sentence ? <p className="mt-1 text-sm text-muted-foreground">{sentence}</p> : null}
           </div>
-          {item.bands.length > 1 || item.markers.length > 0 ? <BandScale item={item} /> : null}
+          {!conditional && (item.bands.length > 1 || item.markers.length > 0) ? (
+            <BandScale item={item} />
+          ) : null}
           {item.intro ? (
             <p className="rounded-xl bg-muted/60 p-3 text-xs leading-relaxed text-muted-foreground">{item.intro}</p>
           ) : null}

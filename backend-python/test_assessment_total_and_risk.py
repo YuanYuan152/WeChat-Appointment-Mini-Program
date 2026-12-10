@@ -969,5 +969,257 @@ class EnterpriseSeverityTests(unittest.TestCase):
         )
 
 
+class ConditionalTotalAndHiddenDimensionTests(unittest.TestCase):
+    def _attachment_style_definition(self) -> dict:
+        """模拟依恋量表式的条件总分：亲近依赖分(q1,q2平均) × 焦虑分(q3) 组合判定，且维度可隐藏。"""
+        definition = example_definition()
+        for q_index, question in enumerate(definition["questions"], start=1):
+            question["options"] = [
+                {"id": f"q{q_index}-a", "text": "1分", "value": 1},
+                {"id": f"q{q_index}-b", "text": "3分", "value": 3},
+                {"id": f"q{q_index}-c", "text": "5分", "value": 5},
+            ]
+        definition["dimensions"] = [
+            {
+                "id": "closeness",
+                "title": "亲近依赖分",
+                "hidden": True,
+                "questionIds": ["q1", "q2"],
+                "reverseQuestionIds": [],
+                "calculationMode": "simple",
+                "aggregate": "average",
+                "scoreRanges": [
+                    {
+                        "min": 1,
+                        "max": 3,
+                        "level": "偏低",
+                        "visitorDescription": "亲近依赖偏低",
+                        "analystDescription": "亲近依赖偏低（分析）",
+                        "suggestions": [],
+                    },
+                    {
+                        "min": 3.01,
+                        "max": 5,
+                        "level": "偏高",
+                        "visitorDescription": "亲近依赖偏高",
+                        "analystDescription": "亲近依赖偏高（分析）",
+                        "suggestions": [],
+                    },
+                ],
+            },
+            {
+                "id": "anxiety",
+                "title": "焦虑分",
+                "hidden": True,
+                "questionIds": ["q3"],
+                "reverseQuestionIds": [],
+                "calculationMode": "simple",
+                "aggregate": "average",
+                "scoreRanges": [
+                    {
+                        "min": 1,
+                        "max": 3,
+                        "level": "偏低",
+                        "visitorDescription": "焦虑偏低",
+                        "analystDescription": "焦虑偏低（分析）",
+                        "suggestions": [],
+                    },
+                    {
+                        "min": 3.01,
+                        "max": 5,
+                        "level": "偏高",
+                        "visitorDescription": "焦虑偏高",
+                        "analystDescription": "焦虑偏高（分析）",
+                        "suggestions": [],
+                    },
+                ],
+            },
+        ]
+        definition["totalScore"] = {
+            "title": "依恋类型",
+            "intro": "按亲近依赖与焦虑两个子维度的分值区间组合判断",
+            "calculationMode": "conditional",
+            "rules": [
+                {
+                    "id": "rule-preoccupied",
+                    "match": "all",
+                    "conditions": [
+                        {"dimensionId": "closeness", "operator": "gt", "value": 3},
+                        {"dimensionId": "anxiety", "operator": "gt", "value": 3},
+                    ],
+                    "level": "先占型",
+                    "visitorDescription": "先占型来访说明",
+                    "analystDescription": "先占型分析说明",
+                    "suggestions": ["练习情绪边界"],
+                },
+                {
+                    "id": "rule-dismissive",
+                    "match": "all",
+                    "conditions": [
+                        {"dimensionId": "closeness", "operator": "lt", "value": 3},
+                        {"dimensionId": "anxiety", "operator": "lt", "value": 3},
+                    ],
+                    "level": "拒绝型",
+                    "visitorDescription": "拒绝型来访说明",
+                    "analystDescription": "拒绝型分析说明",
+                    "suggestions": ["尝试表达信任"],
+                },
+                {
+                    "id": "rule-fearful",
+                    "match": "all",
+                    "conditions": [
+                        {"dimensionId": "closeness", "operator": "lt", "value": 3},
+                        {"dimensionId": "anxiety", "operator": "gt", "value": 3},
+                    ],
+                    "level": "恐惧型",
+                    "visitorDescription": "恐惧型来访说明",
+                    "analystDescription": "恐惧型分析说明",
+                    "suggestions": ["建立安全连接"],
+                },
+            ],
+            "fallback": {
+                "level": "安全型",
+                "visitorDescription": "安全型来访说明",
+                "analystDescription": "安全型分析说明",
+                "suggestions": ["保持开放沟通"],
+            },
+        }
+        return definition
+
+    def test_conditional_total_score_and_hidden_dimensions_score_and_summarize(self) -> None:
+        definition = self._attachment_style_definition()
+        definition["riskDimension"] = {
+            "title": "风险",
+            "intro": "",
+            "levels": {
+                "watch": {
+                    "rules": [dimension_rule("fearful-watch", "__total__", ["恐惧型"])],
+                    "analystDescription": "恐惧型建议关注",
+                    "suggestions": ["安排跟进"],
+                }
+            },
+        }
+        validate_definition(definition, allow_fixed_scoring=False)
+
+        # 1) 亲近依赖 = 5 > 3，且 焦虑 = 5 > 3 -> 先占型
+        preoccupied = calculate_assessment_result(
+            definition, {"q1": "q1-c", "q2": "q2-c", "q3": "q3-c"}
+        )
+        self.assertEqual(2, len(preoccupied["dimensions"]))
+        self.assertTrue(all(d.get("hidden") is True for d in preoccupied["dimensions"]))
+        self.assertEqual(
+            {
+                "title": "依恋类型",
+                "mode": "conditional",
+                "score": None,
+                "level": "先占型",
+                "ruleId": "rule-preoccupied",
+                "description": "先占型来访说明",
+                "visitorDescription": "先占型来访说明",
+                "analystDescription": "先占型分析说明",
+                "suggestions": ["练习情绪边界"],
+            },
+            preoccupied["total"],
+        )
+        # 所有维度均隐藏时，来访端摘要只包含条件总分结果，不泄漏隐藏维度，也不出现 None 分
+        self.assertEqual("依恋类型 先占型", assessment_result_summary(preoccupied))
+        self.assertEqual("ok", preoccupied["risk"]["severity"])
+
+        # 2) 亲近依赖 = 1 < 3，且 焦虑 = 1 < 3 -> 拒绝型
+        dismissive = calculate_assessment_result(
+            definition, {"q1": "q1-a", "q2": "q2-a", "q3": "q3-a"}
+        )
+        self.assertEqual("拒绝型", dismissive["total"]["level"])
+        self.assertEqual("rule-dismissive", dismissive["total"]["ruleId"])
+
+        # 3) 亲近依赖 = 1 < 3，且 焦虑 = 5 > 3 -> 恐惧型，同时触发总分风险规则
+        fearful = calculate_assessment_result(
+            definition, {"q1": "q1-a", "q2": "q2-a", "q3": "q3-c"}
+        )
+        self.assertEqual("恐惧型", fearful["total"]["level"])
+        self.assertEqual("watch", fearful["risk"]["severity"])
+        ent_summary = summarize_result(fearful)
+        self.assertIsNone(ent_summary["score"])
+        self.assertEqual("恐惧型", ent_summary["level"])
+        self.assertEqual("watch", ent_summary["autoSeverity"])
+        # 后台数据汇总依然保留全部隐藏维度
+        self.assertEqual(2, len(ent_summary["dimensions"]))
+
+        # 4) 亲近依赖 = 5 > 3，焦虑 = 1 < 3 -> 未命中前三条，走 fallback 安全型
+        secure = calculate_assessment_result(
+            definition, {"q1": "q1-c", "q2": "q2-c", "q3": "q3-a"}
+        )
+        self.assertEqual("安全型", secure["total"]["level"])
+        self.assertIsNone(secure["total"]["ruleId"])
+
+    def test_conditional_total_supports_between_level_any_and_partial_hide(self) -> None:
+        definition = self._attachment_style_definition()
+        # 只隐藏焦虑维度，保留亲近依赖维度可见
+        definition["dimensions"][0].pop("hidden")
+        definition["totalScore"].pop("fallback")
+        definition["totalScore"]["rules"] = [
+            {
+                "id": "rule-combo",
+                "match": "any",
+                "conditions": [
+                    {"dimensionId": "closeness", "operator": "between", "min": 4, "max": 5},
+                    {"dimensionId": "anxiety", "operator": "level", "levels": ["偏高"]},
+                ],
+                "level": "重点组合",
+                "visitorDescription": "命中组合说明",
+                "analystDescription": "命中组合分析",
+                "suggestions": [],
+            }
+        ]
+        validate_definition(definition, allow_fixed_scoring=False)
+
+        # 未命中任何规则且无 fallback：不输出 total，摘要只展示未隐藏的亲近依赖分
+        unmatched = calculate_assessment_result(
+            definition, {"q1": "q1-a", "q2": "q2-a", "q3": "q3-a"}
+        )
+        self.assertNotIn("total", unmatched)
+        self.assertNotIn("hidden", unmatched["dimensions"][0])
+        self.assertTrue(unmatched["dimensions"][1].get("hidden"))
+        self.assertEqual("亲近依赖分：偏低", assessment_result_summary(unmatched))
+
+        # 命中 any 的第二个条件（焦虑处于“偏高”）
+        matched = calculate_assessment_result(
+            definition, {"q1": "q1-a", "q2": "q2-a", "q3": "q3-c"}
+        )
+        self.assertEqual("重点组合", matched["total"]["level"])
+        self.assertEqual(
+            "依恋类型 重点组合 · 亲近依赖分：偏低",
+            assessment_result_summary(matched),
+        )
+
+    def test_conditional_total_and_hidden_validation_rejects_invalid_configs(self) -> None:
+        base = self._attachment_style_definition()
+
+        bad_hidden = copy.deepcopy(base)
+        bad_hidden["dimensions"][0]["hidden"] = "yes"
+        with self.assertRaisesRegex(AssessmentValidationError, "hidden 必须是布尔值"):
+            validate_definition(bad_hidden, allow_fixed_scoring=False)
+
+        bad_dim = copy.deepcopy(base)
+        bad_dim["totalScore"]["rules"][0]["conditions"][0]["dimensionId"] = "missing"
+        with self.assertRaisesRegex(AssessmentValidationError, "引用了不存在的维度：missing"):
+            validate_definition(bad_dim, allow_fixed_scoring=False)
+
+        bad_bounds = copy.deepcopy(base)
+        bad_bounds["totalScore"]["rules"][0]["conditions"][0] = {
+            "dimensionId": "closeness",
+            "operator": "between",
+            "min": 5,
+            "max": 2,
+        }
+        with self.assertRaisesRegex(AssessmentValidationError, "最低分不能大于最高分"):
+            validate_definition(bad_bounds, allow_fixed_scoring=False)
+
+        bad_mixed = copy.deepcopy(base)
+        bad_mixed["totalScore"]["questionIds"] = ["q1"]
+        with self.assertRaisesRegex(AssessmentValidationError, "不能包含题目计分字段"):
+            validate_definition(bad_mixed, allow_fixed_scoring=False)
+
+
 if __name__ == "__main__":
     unittest.main()

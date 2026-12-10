@@ -12,6 +12,7 @@ import {
   COMPOSED_MERGED_SOURCE_ID,
   COMPOSED_MERGED_SOURCE_TITLE,
   createDefaultAssessmentDefinition,
+  createDefaultConditionalTotalScore,
   createDefaultRiskDimension,
   createDefaultTotalScore,
   createRiskDimensionRule,
@@ -19,8 +20,11 @@ import {
   createRiskScoreRule,
   createScoringVariant,
   createStableId,
+  createTotalConditionRule,
+  createTotalScoreCondition,
   describeScoringVariantConditions,
   formatRiskDimensionSource,
+  formatTotalConditionRuleSummary,
   getAssessmentScoreCoverageSummaries,
   getCalculationCoverageSummary,
   getChoiceDemographicQuestions,
@@ -32,7 +36,9 @@ import {
   getRiskDimensionSources,
   getRiskScoreRuleReach,
   getScoringVariantView,
+  getTotalConditionDimensions,
   hasScoringVariantSupport,
+  isConditionalTotalScore,
   isFixedScoringType,
   isMultipleChoiceQuestion,
   isRiskDimensionActive,
@@ -61,6 +67,7 @@ import {
   syncComposedSourceReports,
   syncRiskDimensionReferences,
   syncScoringVariantReferences,
+  TOTAL_CONDITION_OPERATOR_OPTIONS,
   type AssessmentScoreCoverageSummary,
   type ComposedQuestionRemovalMode,
   type RiskDimensionSource,
@@ -80,6 +87,7 @@ import { fetchAssessmentDetail } from "@/services/assessments";
 import type { AssessmentEditorMode } from "@/panels/AssessmentsPanel";
 import type {
   AssessmentAdminDetail,
+  AssessmentConditionalTotalScore,
   AssessmentDefinition,
   AssessmentDemographicInputType,
   AssessmentDemographicQuestion,
@@ -87,6 +95,7 @@ import type {
   AssessmentInnerScoring,
   AssessmentInnerScoringMode,
   AssessmentMatchResult,
+  AssessmentNumericTotalScore,
   AssessmentOption,
   AssessmentOptionFollowUp,
   AssessmentQuestion,
@@ -106,7 +115,12 @@ import type {
   AssessmentScoringType,
   AssessmentScoringVariant,
   AssessmentScoringVariantCondition,
+  AssessmentTotalConditionFallback,
+  AssessmentTotalConditionOperator,
+  AssessmentTotalConditionRule,
+  AssessmentTotalRuleMatch,
   AssessmentTotalScore,
+  AssessmentTotalScoreCondition,
   AssessmentValidationIssue,
 } from "@/types/assessment";
 
@@ -3017,6 +3031,7 @@ function ComposedSourceReportEditor({
                           <span className="truncate text-sm font-semibold text-[var(--lxxl-ink)]">
                             {dimension.title || dimension.id || "未命名结果"}
                           </span>
+                          {dimension.hidden && <Badge tone="gold">来访端隐藏</Badge>}
                           <span className="ml-auto shrink-0 text-xs text-[var(--lxxl-muted)]">
                             {detailsOpen ? "收起详细信息" : "打开详细信息"}
                           </span>
@@ -3035,6 +3050,20 @@ function ComposedSourceReportEditor({
                     </div>
                     {detailsOpen && (
                       <div className="mt-4 space-y-4">
+                        <DimensionHiddenField
+                          checked={Boolean(dimension.hidden)}
+                          disabled={disabled}
+                          onChange={(hidden) =>
+                            updateReport(report.sourceId, {
+                              ...report,
+                              dimensions: dimensions.map((item, index) =>
+                                index === dimensionIndex
+                                  ? { ...item, ...(hidden ? { hidden: true } : { hidden: undefined }) }
+                                  : item,
+                              ),
+                            })
+                          }
+                        />
                         <CompactField label="计算方式">
                           <div className="rounded-lg border border-[var(--lxxl-border)] bg-[#F7F5F2] px-3 py-2 text-sm text-[var(--lxxl-muted)]">
                             {(dimension.calculationMode || "simple") === "formula"
@@ -3236,6 +3265,7 @@ function ComposedSourceReportEditor({
                       <span className="truncate text-sm font-semibold text-[var(--lxxl-ink)]">
                         {dimension.title || dimension.id || "未命名维度"}
                       </span>
+                      {dimension.hidden && <Badge tone="gold">来访端隐藏</Badge>}
                       <span className="ml-auto shrink-0 text-xs text-[var(--lxxl-muted)]">
                         {detailsOpen ? "收起详细信息" : "打开详细信息"}
                       </span>
@@ -3253,6 +3283,19 @@ function ComposedSourceReportEditor({
                 </div>
                 {detailsOpen && (
                   <div className="mt-4 space-y-4">
+                    <DimensionHiddenField
+                      checked={Boolean(dimension.hidden)}
+                      disabled={disabled}
+                      onChange={(hidden) =>
+                        updateMergedDimensions(
+                          mergedDimensions.map((item, index) =>
+                            index === dimensionIndex
+                              ? { ...item, ...(hidden ? { hidden: true } : { hidden: undefined }) }
+                              : item,
+                          ),
+                        )
+                      }
+                    />
                     <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                       <CompactField label="结果名称">
                         <input
@@ -3936,6 +3979,542 @@ function ScoreCalculationFields({
   );
 }
 
+function DimensionHiddenField({
+  checked,
+  disabled,
+  onChange,
+}: {
+  checked: boolean;
+  disabled: boolean;
+  onChange: (hidden: boolean) => void;
+}) {
+  return (
+    <label className="flex items-start gap-2.5 rounded-xl border border-dashed border-[var(--lxxl-border)] bg-white px-3.5 py-2.5 text-sm">
+      <input
+        checked={checked}
+        className="mt-1"
+        disabled={disabled}
+        type="checkbox"
+        onChange={(event) => onChange(event.target.checked)}
+      />
+      <span>
+        <span className="font-medium text-[var(--lxxl-ink)]">在来访端结果可视化中隐藏该维度</span>
+        <span className="mt-0.5 block text-xs leading-5 text-[var(--lxxl-muted)]">
+          默认不隐藏；勾选后甲方定制 EAP 与自有 EAP 的可视化结果与报告中不再展示该维度（仍正常参与条件总分与风险判定），后台报告显示保持不变。
+        </span>
+      </span>
+    </label>
+  );
+}
+
+function parseNullableNumberInput(raw: string): number | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function ConditionalOutcomeFields({
+  outcome,
+  levelLabel,
+  levelPlaceholder,
+  disabled,
+  onChange,
+}: {
+  outcome: AssessmentTotalConditionFallback;
+  levelLabel: string;
+  levelPlaceholder: string;
+  disabled: boolean;
+  onChange: (next: AssessmentTotalConditionFallback) => void;
+}) {
+  return (
+    <div className="space-y-3">
+      <CompactField label={levelLabel} required>
+        <input
+          className={compactInputClass}
+          disabled={disabled}
+          placeholder={levelPlaceholder}
+          value={outcome.level}
+          onChange={(event) => onChange({ ...outcome, level: event.target.value })}
+        />
+      </CompactField>
+      <CompactField label="面向来访结果说明" required>
+        <textarea
+          className={compactTextareaClass}
+          disabled={disabled}
+          value={outcome.visitorDescription}
+          onChange={(event) =>
+            onChange({ ...outcome, visitorDescription: event.target.value })
+          }
+        />
+      </CompactField>
+      <CompactField label="面向分析方结果说明" required>
+        <textarea
+          className={compactTextareaClass}
+          disabled={disabled}
+          value={outcome.analystDescription}
+          onChange={(event) =>
+            onChange({ ...outcome, analystDescription: event.target.value })
+          }
+        />
+      </CompactField>
+      <CompactField label="建议（每行一条）">
+        <LinesTextarea
+          disabled={disabled}
+          value={formatLines(outcome.suggestions)}
+          onChange={(value) =>
+            onChange({ ...outcome, suggestions: parseLines(value) })
+          }
+        />
+      </CompactField>
+    </div>
+  );
+}
+
+function ConditionalTotalScoreFields({
+  total,
+  definition,
+  disabled,
+  onChange,
+}: {
+  total: AssessmentConditionalTotalScore;
+  definition: AssessmentDefinition;
+  disabled: boolean;
+  onChange: (next: AssessmentConditionalTotalScore) => void;
+}) {
+  const dimensionSources = useMemo(
+    () => getTotalConditionDimensions(definition),
+    [definition],
+  );
+  const dimensionById = useMemo(
+    () => new Map(dimensionSources.map((source) => [source.id, source])),
+    [dimensionSources],
+  );
+  const dimensionNames = useMemo(
+    () =>
+      new Map(
+        dimensionSources.map((source) => [
+          source.id,
+          source.group ? `${source.title}（${source.group}）` : source.title || source.id,
+        ]),
+      ),
+    [dimensionSources],
+  );
+  const rules = total.rules ?? [];
+
+  function setRules(nextRules: AssessmentTotalConditionRule[]) {
+    onChange({ ...total, rules: nextRules });
+  }
+
+  function updateRule(index: number, nextRule: AssessmentTotalConditionRule) {
+    setRules(replaceAt(rules, index, nextRule));
+  }
+
+  function moveRule(index: number, delta: -1 | 1) {
+    const target = index + delta;
+    if (target < 0 || target >= rules.length) {
+      return;
+    }
+    const next = [...rules];
+    const [moved] = next.splice(index, 1);
+    next.splice(target, 0, moved);
+    setRules(next);
+  }
+
+  function updateCondition(
+    rule: AssessmentTotalConditionRule,
+    ruleIndex: number,
+    condIndex: number,
+    nextCond: AssessmentTotalScoreCondition,
+  ) {
+    updateRule(ruleIndex, {
+      ...rule,
+      conditions: replaceAt(rule.conditions, condIndex, nextCond),
+    });
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-xl border border-[#CFE1D6] bg-[#F2F7F4] px-4 py-3 text-xs leading-5 text-[var(--lxxl-green-dark)]">
+        按多个子维度在不同得分或区间等级上的组合判定总分结果（例如：亲近依赖分 &gt; 3 且 焦虑分 &gt; 3 → 先占型）。规则按从上到下顺序匹配第一条成立的组合；即使某个子维度已勾选「隐藏」，也依然参与这里的条件计算。
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-sm font-medium">
+          条件组合判定规则
+          <span className="ml-2 text-xs font-normal text-[var(--lxxl-muted)]">
+            共 {rules.length} 条
+          </span>
+        </div>
+        <AddButton
+          disabled={disabled || dimensionSources.length === 0}
+          onClick={() =>
+            setRules([
+              ...rules,
+              createTotalConditionRule(
+                rules.map((item) => item.id),
+                dimensionSources.map((item) => item.id),
+              ),
+            ])
+          }
+        >
+          新增条件规则
+        </AddButton>
+      </div>
+
+      {dimensionSources.length === 0 ? (
+        <p className="rounded-xl border border-dashed border-[var(--lxxl-border)] bg-[#FCFBF8] p-4 text-sm text-[var(--lxxl-muted)]">
+          请先在上方添加至少一个子维度，再配置条件计分规则。
+        </p>
+      ) : (
+        <div className="space-y-4">
+          {rules.map((rule, ruleIndex) => {
+            const summaryText = formatTotalConditionRuleSummary(rule, dimensionNames);
+            return (
+              <div
+                key={rule.id || ruleIndex}
+                className="rounded-xl border border-[var(--lxxl-border)] bg-[#FCFBF8] p-4"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-medium text-[var(--lxxl-muted)]">
+                        规则 {ruleIndex + 1}
+                      </span>
+                      {rule.level.trim() && (
+                        <Badge tone="green">{rule.level.trim()}</Badge>
+                      )}
+                    </div>
+                    <p className="mt-1 break-words text-sm font-semibold text-[var(--lxxl-ink)]">
+                      {summaryText}
+                      {rule.level.trim() ? `  →  ${rule.level.trim()}` : ""}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <SmallButton
+                      disabled={disabled || ruleIndex === 0}
+                      onClick={() => moveRule(ruleIndex, -1)}
+                    >
+                      上移
+                    </SmallButton>
+                    <SmallButton
+                      disabled={disabled || ruleIndex === rules.length - 1}
+                      onClick={() => moveRule(ruleIndex, 1)}
+                    >
+                      下移
+                    </SmallButton>
+                    <RemoveButton
+                      disabled={disabled || rules.length <= 1}
+                      label="删除规则"
+                      onClick={() =>
+                        setRules(rules.filter((_, idx) => idx !== ruleIndex))
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="mt-4 space-y-3 rounded-xl border border-[var(--lxxl-border)] bg-white p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-3 text-xs">
+                      <span className="font-medium text-[var(--lxxl-muted)]">子条件组合关系：</span>
+                      {(
+                        [
+                          { value: "all", label: "满足全部条件（且）" },
+                          { value: "any", label: "满足任一条件（或）" },
+                        ] as const
+                      ).map((opt) => (
+                        <label className="flex cursor-pointer items-center gap-1.5 text-sm" key={opt.value}>
+                          <input
+                            checked={rule.match === opt.value}
+                            disabled={disabled}
+                            name={`total-rule-match-${rule.id || ruleIndex}`}
+                            type="radio"
+                            onChange={() =>
+                              updateRule(ruleIndex, {
+                                ...rule,
+                                match: opt.value as AssessmentTotalRuleMatch,
+                              })
+                            }
+                          />
+                          {opt.label}
+                        </label>
+                      ))}
+                    </div>
+                    <SmallButton
+                      disabled={disabled}
+                      onClick={() => {
+                        const usedDims = new Set(rule.conditions.map((c) => c.dimensionId));
+                        const nextDim =
+                          dimensionSources.find((d) => !usedDims.has(d.id))?.id ??
+                          dimensionSources[0]?.id ??
+                          "";
+                        updateRule(ruleIndex, {
+                          ...rule,
+                          conditions: [
+                            ...rule.conditions,
+                            createTotalScoreCondition(nextDim),
+                          ],
+                        });
+                      }}
+                    >
+                      + 添加子维度条件
+                    </SmallButton>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {rule.conditions.map((condition, condIndex) => {
+                      const selectedDim = dimensionById.get(condition.dimensionId);
+                      const availableLevels = (selectedDim?.ranges ?? []).filter((r) =>
+                        Boolean(r.level?.trim()),
+                      );
+                      const pickedLevels = condition.levels ?? [];
+                      return (
+                        <div
+                          key={condIndex}
+                          className="rounded-lg border border-[var(--lxxl-border)] bg-[#FCFBF8] p-3"
+                        >
+                          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12 md:items-end">
+                            <CompactField className="md:col-span-4" label={condIndex === 0 ? "子维度" : `${rule.match === "any" ? "或" : "且"} · 子维度`}>
+                              <select
+                                className={compactInputClass}
+                                disabled={disabled}
+                                value={condition.dimensionId}
+                                onChange={(event) => {
+                                  const dimensionId = event.target.value;
+                                  updateCondition(rule, ruleIndex, condIndex, {
+                                    ...condition,
+                                    dimensionId,
+                                    ...(condition.operator === "level" ? { levels: [] } : {}),
+                                  });
+                                }}
+                              >
+                                <option value="">请选择子维度</option>
+                                {dimensionSources.map((source) => (
+                                  <option key={source.id} value={source.id}>
+                                    {formatRiskDimensionSource(source)}
+                                  </option>
+                                ))}
+                              </select>
+                            </CompactField>
+
+                            <CompactField className="md:col-span-3" label="判断条件">
+                              <select
+                                className={compactInputClass}
+                                disabled={disabled}
+                                value={condition.operator}
+                                onChange={(event) => {
+                                  const operator = event.target
+                                    .value as AssessmentTotalConditionOperator;
+                                  updateCondition(
+                                    rule,
+                                    ruleIndex,
+                                    condIndex,
+                                    createTotalScoreCondition(condition.dimensionId, operator),
+                                  );
+                                }}
+                              >
+                                {TOTAL_CONDITION_OPERATOR_OPTIONS.map((opt) => (
+                                  <option key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </CompactField>
+
+                            {condition.operator === "between" ? (
+                              <>
+                                <CompactField className="md:col-span-2" label="最低分（含）">
+                                  <input
+                                    className={compactInputClass}
+                                    disabled={disabled}
+                                    placeholder="最低分"
+                                    step="any"
+                                    type="number"
+                                    value={condition.min ?? ""}
+                                    onChange={(event) =>
+                                      updateCondition(rule, ruleIndex, condIndex, {
+                                        dimensionId: condition.dimensionId,
+                                        operator: "between",
+                                        min: parseNullableNumberInput(event.target.value),
+                                        max: condition.max,
+                                      })
+                                    }
+                                  />
+                                </CompactField>
+                                <CompactField className="md:col-span-2" label="最高分（含）">
+                                  <input
+                                    className={compactInputClass}
+                                    disabled={disabled}
+                                    placeholder="最高分"
+                                    step="any"
+                                    type="number"
+                                    value={condition.max ?? ""}
+                                    onChange={(event) =>
+                                      updateCondition(rule, ruleIndex, condIndex, {
+                                        dimensionId: condition.dimensionId,
+                                        operator: "between",
+                                        min: condition.min,
+                                        max: parseNullableNumberInput(event.target.value),
+                                      })
+                                    }
+                                  />
+                                </CompactField>
+                              </>
+                            ) : condition.operator === "level" ? (
+                              <div className="md:col-span-4">
+                                <div className="mb-1.5 text-xs font-medium text-[var(--lxxl-muted)]">
+                                  选择命中的区间等级
+                                </div>
+                                {!selectedDim ? (
+                                  <p className="text-xs leading-9 text-[var(--lxxl-muted)]">
+                                    请先选择左侧子维度
+                                  </p>
+                                ) : availableLevels.length === 0 ? (
+                                  <p className="text-xs leading-5 text-[#A13F37]">
+                                    该子维度尚未填写结果区间等级名称
+                                  </p>
+                                ) : (
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {availableLevels.map((range) => {
+                                      const active = pickedLevels.includes(range.level);
+                                      return (
+                                        <button
+                                          key={`${range.level}-${range.min}-${range.max}`}
+                                          aria-pressed={active}
+                                          className={`rounded-full border px-2.5 py-1 text-xs transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                                            active
+                                              ? "border-[var(--lxxl-green)] bg-[#F2F7F4] font-medium text-[var(--lxxl-green-dark)]"
+                                              : "border-[var(--lxxl-border)] bg-white text-[var(--lxxl-muted)] hover:border-[var(--lxxl-green)]"
+                                          }`}
+                                          disabled={disabled}
+                                          type="button"
+                                          onClick={() =>
+                                            updateCondition(rule, ruleIndex, condIndex, {
+                                              dimensionId: condition.dimensionId,
+                                              operator: "level",
+                                              levels: active
+                                                ? pickedLevels.filter((item) => item !== range.level)
+                                                : [...pickedLevels, range.level],
+                                            })
+                                          }
+                                        >
+                                          {range.level}
+                                          <span className="ml-1 opacity-70">
+                                            （{formatRiskRange(range)}）
+                                          </span>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <CompactField className="md:col-span-4" label="比较分值">
+                                <input
+                                  className={compactInputClass}
+                                  disabled={disabled}
+                                  placeholder="例如：3"
+                                  step="any"
+                                  type="number"
+                                  value={condition.value ?? ""}
+                                  onChange={(event) =>
+                                    updateCondition(rule, ruleIndex, condIndex, {
+                                      dimensionId: condition.dimensionId,
+                                      operator: condition.operator,
+                                      value: parseNullableNumberInput(event.target.value),
+                                    })
+                                  }
+                                />
+                              </CompactField>
+                            )}
+
+                            <div className="flex justify-end pb-1 md:col-span-1">
+                              <RemoveButton
+                                disabled={disabled || rule.conditions.length <= 1}
+                                label="删除"
+                                onClick={() =>
+                                  updateRule(ruleIndex, {
+                                    ...rule,
+                                    conditions: rule.conditions.filter(
+                                      (_, idx) => idx !== condIndex,
+                                    ),
+                                  })
+                                }
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="mt-4">
+                  <ConditionalOutcomeFields
+                    disabled={disabled}
+                    levelLabel="命中结果名称 / 等级"
+                    levelPlaceholder="例如：先占型、拒绝型、恐惧型"
+                    outcome={rule}
+                    onChange={(outcome) =>
+                      updateRule(ruleIndex, { ...rule, ...outcome })
+                    }
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="rounded-xl border border-dashed border-[var(--lxxl-border)] bg-[#FCFBF8] p-4">
+        <label className="flex items-start gap-2.5 text-sm font-medium">
+          <input
+            checked={Boolean(total.fallback)}
+            className="mt-1"
+            disabled={disabled}
+            type="checkbox"
+            onChange={(event) => {
+              if (event.target.checked) {
+                onChange({
+                  ...total,
+                  fallback: {
+                    level: "",
+                    visitorDescription: "",
+                    analystDescription: "",
+                    suggestions: [],
+                  },
+                });
+              } else {
+                const { fallback: _removed, ...rest } = total;
+                onChange(rest);
+              }
+            }}
+          />
+          <span>
+            未命中以上任何条件规则时，使用默认结果（可选）
+            <span className="mt-0.5 block text-xs font-normal leading-5 text-[var(--lxxl-muted)]">
+              例如只配置了 &gt; 3 与 &lt; 3 的组合时，可在此为恰好等于临界值或其余组合提供兜底结果；未开启时若所有规则均不满足则不输出总分结果。
+            </span>
+          </span>
+        </label>
+        {total.fallback && (
+          <div className="mt-4 rounded-xl border border-[var(--lxxl-border)] bg-white p-4">
+            <ConditionalOutcomeFields
+              disabled={disabled}
+              levelLabel="默认结果名称 / 等级"
+              levelPlaceholder="例如：安全型 / 均衡型"
+              outcome={total.fallback}
+              onChange={(fallback) => onChange({ ...total, fallback })}
+            />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function TotalScoreEditor({
   composeMode = false,
   definition,
@@ -3948,15 +4527,28 @@ function TotalScoreEditor({
   onChange: (definition: AssessmentDefinition) => void;
 }) {
   const total = definition.totalScore;
-  const coverage = total
-    ? getCalculationCoverageSummary(
-        definition,
-        total,
-        total.scoreRanges,
-        "totalScore.scoreRanges",
-        "总分",
-      )
-    : null;
+  const conditional = isConditionalTotalScore(total);
+  const numericDraftRef = useRef<AssessmentNumericTotalScore | null>(null);
+  const conditionalDraftRef = useRef<AssessmentConditionalTotalScore | null>(null);
+
+  if (total) {
+    if (isConditionalTotalScore(total)) {
+      conditionalDraftRef.current = total;
+    } else {
+      numericDraftRef.current = total;
+    }
+  }
+
+  const coverage =
+    total && !isConditionalTotalScore(total)
+      ? getCalculationCoverageSummary(
+          definition,
+          total,
+          total.scoreRanges,
+          "totalScore.scoreRanges",
+          "总分",
+        )
+      : null;
 
   function setTotal(next: AssessmentTotalScore | undefined) {
     const updated = { ...definition };
@@ -3966,6 +4558,23 @@ function TotalScoreEditor({
       delete updated.totalScore;
     }
     onChange(updated);
+  }
+
+  function switchTotalScoringKind(kind: "numeric" | "conditional") {
+    if (!total) {
+      return;
+    }
+    if (kind === "conditional" && !isConditionalTotalScore(total)) {
+      const cached = conditionalDraftRef.current;
+      setTotal(
+        cached
+          ? { ...cached, title: total.title, intro: total.intro }
+          : createDefaultConditionalTotalScore(definition, total.title, total.intro || ""),
+      );
+    } else if (kind === "numeric" && isConditionalTotalScore(total)) {
+      const cached = numericDraftRef.current ?? createDefaultTotalScore(definition);
+      setTotal({ ...cached, title: total.title, intro: total.intro });
+    }
   }
 
   return (
@@ -3981,8 +4590,8 @@ function TotalScoreEditor({
       }
       description={
         composeMode
-          ? "为整份组合量表计算一个总分，来访结果页会在各维度结果之上展示总分和解读。发布时如果只剩一个覆盖全部题目的求和结果，会按总分计分处理，这里的总分配置自动忽略。"
-          : "在各维度之外再计算一个总分，来访结果页会在维度结果之上展示总分、所处区间和解读。默认全部题目相加，也可改为平均数或公式。"
+          ? "为整份组合量表计算一个总分或按子维度组合条件判定整体结果。发布时如果只剩一个未隐藏且覆盖全部题目的求和结果，且未启用条件计分，会按总分计分处理。"
+          : "在各维度之外计算整体结果：既可按题目相加/平均/公式计算总分，也可使用「条件计分」按多个子维度在不同区间的组合进行判断。"
       }
       title="总分（可选）"
     >
@@ -4001,29 +4610,66 @@ function TotalScoreEditor({
               <input
                 className={compactInputClass}
                 disabled={disabled}
-                placeholder="例如：所有题目得分相加，分数越高表示……"
+                placeholder="例如：根据各子维度得分综合判断整体类型……"
                 value={total.intro || ""}
                 onChange={(event) => setTotal({ ...total, intro: event.target.value })}
               />
             </CompactField>
           </div>
-          <ScoreCalculationFields
-            block={total}
-            definition={definition}
-            disabled={disabled}
-            name="total-score"
-            onChange={(block) => setTotal({ ...total, ...block })}
-          />
-          <InlineCoverage summary={coverage} />
-          <ScoreRangeEditor
-            disabled={disabled}
-            ranges={total.scoreRanges}
-            onChange={(scoreRanges) => setTotal({ ...total, scoreRanges })}
-          />
+
+          <CompactField label="总分计分方式">
+            <div className="flex flex-wrap items-center gap-4 rounded-lg border border-[var(--lxxl-border)] bg-[#FCFBF8] px-3.5 py-2.5 text-sm">
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  checked={!conditional}
+                  disabled={disabled}
+                  name="total-score-mode-kind"
+                  type="radio"
+                  onChange={() => switchTotalScoringKind("numeric")}
+                />
+                <span>按题目分值计分（简单计算 / 公式计算）</span>
+              </label>
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  checked={conditional}
+                  disabled={disabled}
+                  name="total-score-mode-kind"
+                  type="radio"
+                  onChange={() => switchTotalScoringKind("conditional")}
+                />
+                <span>条件计分（按子维度区间/分数组合判断）</span>
+              </label>
+            </div>
+          </CompactField>
+
+          {isConditionalTotalScore(total) ? (
+            <ConditionalTotalScoreFields
+              definition={definition}
+              disabled={disabled}
+              total={total}
+              onChange={setTotal}
+            />
+          ) : (
+            <>
+              <ScoreCalculationFields
+                block={total}
+                definition={definition}
+                disabled={disabled}
+                name="total-score"
+                onChange={(block) => setTotal({ ...total, ...block })}
+              />
+              <InlineCoverage summary={coverage} />
+              <ScoreRangeEditor
+                disabled={disabled}
+                ranges={total.scoreRanges}
+                onChange={(scoreRanges) => setTotal({ ...total, scoreRanges })}
+              />
+            </>
+          )}
         </div>
       ) : (
         <p className="text-sm text-[var(--lxxl-muted)]">
-          未添加总分。多维度量表需要整体分数时，点击右上角「添加总分」。
+          未添加总分。多维度量表需要整体分数或子维度组合判定结果时，点击右上角「添加总分」。
         </p>
       )}
     </EditorSection>
@@ -4051,6 +4697,9 @@ function isRiskDimensionBlank(risk: AssessmentRiskDimension) {
 }
 
 function formatRiskRange(range: { min: number | null; max: number | null }) {
+  if (range.min === null && range.max === null) {
+    return "条件判定";
+  }
   const low = range.min ?? "?";
   const high = range.max ?? "?";
   return low === high ? `${low} 分` : `${low}–${high} 分`;
@@ -5184,6 +5833,11 @@ function DimensionEditor({
                   setDimensions(dimensions.filter((_, index) => index !== dimensionIndex))
                 }
               />
+              {dimension.hidden && (
+                <div className="mt-2">
+                  <Badge tone="gold">来访端可视化已隐藏 · 后台正常显示</Badge>
+                </div>
+              )}
               {parentDimensionId && (
                 <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-[#F2F7F4] px-3 py-2 text-xs text-[var(--lxxl-muted)]">
                   <Badge tone={parentDimension ? "green" : "red"}>二级维度</Badge>
@@ -5318,6 +5972,20 @@ function DimensionEditor({
                     }
                   />
                 </CompactField>
+                <div className="md:col-span-4">
+                  <DimensionHiddenField
+                    checked={Boolean(dimension.hidden)}
+                    disabled={disabled}
+                    onChange={(hidden) =>
+                      setDimensions(
+                        replaceAt(dimensions, dimensionIndex, {
+                          ...dimension,
+                          ...(hidden ? { hidden: true } : { hidden: undefined }),
+                        }),
+                      )
+                    }
+                  />
+                </div>
               </div>
 
               <div className="mt-4 rounded-xl border border-[var(--lxxl-border)] bg-white p-4">

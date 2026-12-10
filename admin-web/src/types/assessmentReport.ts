@@ -192,6 +192,7 @@ export interface DimensionAssessmentScoreItem {
   title: string;
   score: number;
   level: string;
+  hidden?: boolean;
   description: string;
   visitorDescription?: string;
   analystDescription?: string;
@@ -200,8 +201,10 @@ export interface DimensionAssessmentScoreItem {
 
 export interface DimensionAssessmentTotalResult {
   title: string;
-  score: number;
+  mode?: "conditional";
+  score: number | null;
   level: string;
+  ruleId?: string | null;
   description: string;
   visitorDescription?: string;
   analystDescription?: string;

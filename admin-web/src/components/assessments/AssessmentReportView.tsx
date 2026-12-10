@@ -9,8 +9,11 @@ import {
 import { API_BASE_URL } from "@/lib/api";
 import {
   formatRiskDimensionSource,
+  formatTotalConditionRuleSummary,
   getDimensionParentId,
   getRiskDimensionSources,
+  getTotalConditionDimensions,
+  isConditionalTotalScore,
   riskSeverityMeta,
 } from "@/lib/assessmentEditor";
 import { formatUtcFullDateTime } from "@/lib/format";
@@ -24,6 +27,7 @@ import type {
   LegacyAssessmentReportDetail,
 } from "@/types/assessmentReport";
 import type {
+  AssessmentConditionalTotalScore,
   AssessmentDefinition,
   AssessmentScoreRange,
 } from "@/types/assessment";
@@ -210,12 +214,23 @@ function ScoreResult({
           {result.total && (
             <section className="rounded-2xl border border-[var(--lxxl-border)] bg-white p-6">
               <div className="grid gap-6 md:grid-cols-[220px_minmax(0,1fr)] md:items-center">
-                <ScoreRing
-                  label={result.total.title || "总分"}
-                  level={result.total.level}
-                  max={getAssessmentRangeMax(assessment.totalScore?.scoreRanges)}
-                  score={result.total.score}
-                />
+                {typeof result.total.score === "number" ? (
+                  <ScoreRing
+                    label={result.total.title || "总分"}
+                    level={result.total.level}
+                    max={getAssessmentRangeMax(
+                      assessment.totalScore && !isConditionalTotalScore(assessment.totalScore)
+                        ? assessment.totalScore.scoreRanges
+                        : undefined,
+                    )}
+                    score={result.total.score}
+                  />
+                ) : (
+                  <ConditionalTotalBadge
+                    label={result.total.title || "总分"}
+                    level={result.total.level}
+                  />
+                )}
                 <div>
                   {assessment.totalScore?.intro && (
                     <p className="mb-4 rounded-lg bg-[#FAF8F4] p-3 text-xs leading-6 text-[var(--lxxl-muted)]">
@@ -228,7 +243,13 @@ function ScoreResult({
                     analystDescription={result.total.analystDescription}
                     suggestions={result.total.suggestions}
                   />
-                  {assessment.totalScore?.scoreRanges?.length ? (
+                  {assessment.totalScore && isConditionalTotalScore(assessment.totalScore) ? (
+                    <ConditionalRuleReference
+                      assessment={assessment}
+                      matchedRuleId={result.total.ruleId}
+                      totalScore={assessment.totalScore}
+                    />
+                  ) : assessment.totalScore?.scoreRanges?.length ? (
                     <RangeReference ranges={assessment.totalScore.scoreRanges} />
                   ) : null}
                 </div>
@@ -544,6 +565,89 @@ function ResultText({
           </ul>
         </div>
       )}
+    </div>
+  );
+}
+
+function ConditionalTotalBadge({
+  level,
+  label,
+}: {
+  level: string;
+  label: string;
+}) {
+  return (
+    <div className="flex flex-col items-center">
+      <div className="grid h-40 w-40 place-items-center rounded-full border-4 border-[var(--lxxl-green)] bg-[#F2F7F4] p-3 text-center">
+        <div>
+          <div className="text-xs text-[var(--lxxl-muted)]">{label}</div>
+          <div className="mt-1.5 break-words text-xl font-semibold leading-snug text-[var(--lxxl-green-dark)]">
+            {level || "—"}
+          </div>
+          <div className="mt-1 text-[11px] text-[var(--lxxl-muted)]">条件组合判定</div>
+        </div>
+      </div>
+      <div className="mt-3">
+        <Badge tone="green">{level}</Badge>
+      </div>
+    </div>
+  );
+}
+
+function ConditionalRuleReference({
+  assessment,
+  totalScore,
+  matchedRuleId,
+}: {
+  assessment: AssessmentDefinition;
+  totalScore: AssessmentConditionalTotalScore;
+  matchedRuleId?: string | null;
+}) {
+  const dimensionNames = new Map(
+    getTotalConditionDimensions(assessment).map((source) => [
+      source.id,
+      source.group ? `${source.title}（${source.group}）` : source.title || source.id,
+    ]),
+  );
+  return (
+    <div className="mt-6 border-t border-[var(--lxxl-border)] pt-4">
+      <h5 className="text-sm font-semibold">条件计分规则参考</h5>
+      <div className="mt-3 space-y-2">
+        {totalScore.rules.map((rule) => {
+          const matched = Boolean(matchedRuleId && rule.id === matchedRuleId);
+          return (
+            <div
+              key={rule.id}
+              className={`rounded-xl px-3 py-2 text-xs leading-5 ${
+                matched
+                  ? "border border-[#CFE1D6] bg-[#F2F7F4] text-[var(--lxxl-green-dark)]"
+                  : "bg-[#FAF8F4] text-[var(--lxxl-muted)]"
+              }`}
+            >
+              <span className="font-medium text-[var(--lxxl-text)]">{rule.level}</span>
+              <span className="ml-2">
+                {formatTotalConditionRuleSummary(rule, dimensionNames)}
+              </span>
+              {matched && <span className="ml-2 font-medium">（本次命中）</span>}
+            </div>
+          );
+        })}
+        {totalScore.fallback && (
+          <div
+            className={`rounded-xl px-3 py-2 text-xs leading-5 ${
+              !matchedRuleId
+                ? "border border-[#CFE1D6] bg-[#F2F7F4] text-[var(--lxxl-green-dark)]"
+                : "bg-[#FAF8F4] text-[var(--lxxl-muted)]"
+            }`}
+          >
+            <span className="font-medium text-[var(--lxxl-text)]">
+              {totalScore.fallback.level}
+            </span>
+            <span className="ml-2">未命中以上条件时的默认结果</span>
+            {!matchedRuleId && <span className="ml-2 font-medium">（本次命中）</span>}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

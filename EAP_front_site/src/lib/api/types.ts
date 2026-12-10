@@ -147,20 +147,22 @@ export interface MatchResult {
 export interface TotalScoreDefinition {
   title: string;
   intro?: string;
-  questionIds: string[];
-  scoreRanges: ScoreRange[];
+  calculationMode?: "simple" | "formula" | "conditional";
+  questionIds?: string[];
+  scoreRanges?: ScoreRange[];
 }
 
 /** 组合量表按母量表拼接的报告结构，结果页据此把维度按母量表分组 */
 export interface AssessmentSourceReport {
   sourceId: string;
   sourceTitle: string;
-  dimensions?: Array<{ id: string; title?: string }>;
+  dimensions?: Array<{ id: string; title?: string; hidden?: boolean }>;
 }
 
 export interface DimensionDefinition {
   id: string;
   title: string;
+  hidden?: boolean;
   questionIds: string[];
   reverseQuestionIds?: string[];
   calculationMode?: "simple" | "formula";
@@ -285,6 +287,7 @@ export interface DimensionScoreItem {
   title: string;
   score: number;
   level: string;
+  hidden?: boolean;
   description: string;
   visitorDescription?: string;
   analystDescription?: string;
@@ -293,8 +296,10 @@ export interface DimensionScoreItem {
 
 export interface DimensionTotalScoreResult {
   title: string;
-  score: number;
+  mode?: "conditional";
+  score: number | null;
   level: string;
+  ruleId?: string | null;
   description: string;
   visitorDescription?: string;
   suggestions: string[];

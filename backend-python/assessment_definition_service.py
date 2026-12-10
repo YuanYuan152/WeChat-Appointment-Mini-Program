@@ -319,8 +319,18 @@ def _validate_source_reports(value: Any, questions: Any) -> None:
                 f"sourceReports[{index}] 引用了不存在的题目：{unknown[:8]}"
             )
         dimensions = item.get("dimensions")
-        if dimensions is not None and not isinstance(dimensions, list):
-            raise AssessmentValidationError(f"sourceReports[{index}].dimensions 必须是数组")
+        if dimensions is not None:
+            if not isinstance(dimensions, list):
+                raise AssessmentValidationError(f"sourceReports[{index}].dimensions 必须是数组")
+            for dim_index, raw_dim in enumerate(dimensions):
+                if (
+                    isinstance(raw_dim, dict)
+                    and "hidden" in raw_dim
+                    and not isinstance(raw_dim.get("hidden"), bool)
+                ):
+                    raise AssessmentValidationError(
+                        f"sourceReports[{index}].dimensions[{dim_index}].hidden 必须是布尔值"
+                    )
 
 
 def _assert_optional_string(value: Any, label: str) -> None:
@@ -417,6 +427,14 @@ def _normalize_definition_score_ranges(definition: dict[str, Any]) -> None:
     total_score = definition.get("totalScore")
     if isinstance(total_score, dict):
         _normalize_score_ranges(total_score.get("scoreRanges"))
+        rules = total_score.get("rules")
+        if isinstance(rules, list):
+            for index, raw_rule in enumerate(rules):
+                if isinstance(raw_rule, dict):
+                    rules[index] = _normalize_score_range(raw_rule)
+        fallback = total_score.get("fallback")
+        if isinstance(fallback, dict):
+            total_score["fallback"] = _normalize_score_range(fallback)
 
 
 def _validate_ranges(ranges: Any, label: str, *, require_split_descriptions: bool) -> None:
@@ -713,7 +731,19 @@ TOTAL_SCORE_FIELDS = {
     "aggregate",
     "formula",
     "scoreRanges",
+    "rules",
+    "fallback",
 }
+TOTAL_CONDITION_OPERATORS = {"gt", "gte", "lt", "lte", "eq", "between", "level"}
+TOTAL_RULE_MATCH_MODES = {"all", "any"}
+TOTAL_CONDITION_FIELDS = {"dimensionId", "operator", "value", "min", "max", "levels"}
+TOTAL_CONDITION_FALLBACK_FIELDS = {
+    "level",
+    "visitorDescription",
+    "analystDescription",
+    "suggestions",
+}
+TOTAL_CONDITION_RULE_FIELDS = {"id", "match", "conditions"} | TOTAL_CONDITION_FALLBACK_FIELDS
 # 风险编辑：结构说明见 assessment_risk_rules.py。
 RISK_DIMENSION_FIELDS = {"title", "intro", "levels"}
 RISK_LEVEL_FIELDS = {"rules", "analystDescription", "suggestions", "fallback"}
@@ -796,9 +826,145 @@ def _validate_loose_range_shape(ranges: Any, label: str, allowed: set[str]) -> N
                 _assert_number(item[key], f"{label}[{index}].{key}")
 
 
+def _validate_conditional_total_outcome(
+    item: dict[str, Any],
+    label: str,
+    *,
+    allowed_fields: set[str],
+    strict_scoring: bool,
+    allow_incomplete: bool,
+) -> None:
+    if item.keys() - allowed_fields:
+        raise AssessmentValidationError(f"{label}包含未知字段")
+    _assert_string(item.get("level"), f"{label}.level", allow_empty=allow_incomplete)
+    for field in ("visitorDescription", "analystDescription"):
+        text = item.get(field)
+        if not isinstance(text, str):
+            raise AssessmentValidationError(f"{label}.{field} 必须是字符串")
+        if strict_scoring and not allow_incomplete and not text.strip():
+            raise AssessmentValidationError(f"{label}.{field} 必须是非空字符串")
+    if "suggestions" not in item and not allow_incomplete:
+        raise AssessmentValidationError(f"{label} 缺少 suggestions")
+    _validate_suggestion_list(item.get("suggestions"), f"{label}.suggestions")
+
+
+def _validate_conditional_total_score(
+    block: dict[str, Any],
+    *,
+    definition: dict[str, Any],
+    strict_scoring: bool,
+    allow_incomplete: bool,
+) -> None:
+    forbidden_numeric = {"questionIds", "reverseQuestionIds", "aggregate", "formula", "scoreRanges"} & block.keys()
+    if forbidden_numeric:
+        raise AssessmentValidationError(
+            f"条件计分的总分不能包含题目计分字段：{sorted(forbidden_numeric)}"
+        )
+    dimension_levels: dict[str, set[str]] = {}
+    for raw_dim in definition.get("dimensions") or []:
+        if isinstance(raw_dim, dict) and isinstance(raw_dim.get("id"), str):
+            dimension_levels[raw_dim["id"]] = _range_level_names(raw_dim.get("scoreRanges"))
+
+    rules = block.get("rules")
+    if not isinstance(rules, list) or (not allow_incomplete and not rules):
+        raise AssessmentValidationError("totalScore.rules 必须是非空数组")
+    seen_rule_ids: set[str] = set()
+    for rule_index, raw_rule in enumerate(rules):
+        rule_label = f"totalScore.rules[{rule_index}]"
+        rule = _assert_object(raw_rule, rule_label)
+        _validate_conditional_total_outcome(
+            rule,
+            rule_label,
+            allowed_fields=TOTAL_CONDITION_RULE_FIELDS,
+            strict_scoring=strict_scoring,
+            allow_incomplete=allow_incomplete,
+        )
+        rule_id = _assert_string(rule.get("id"), f"{rule_label}.id")
+        if not STABLE_ID_PATTERN.fullmatch(rule_id):
+            raise AssessmentValidationError(f"{rule_label}.id 不合法")
+        if rule_id in seen_rule_ids:
+            raise AssessmentValidationError(f"totalScore.rules 包含重复 ID：{rule_id}")
+        seen_rule_ids.add(rule_id)
+        match_mode = rule.get("match", "all")
+        if match_mode not in TOTAL_RULE_MATCH_MODES:
+            raise AssessmentValidationError(f"{rule_label}.match 不合法")
+        conditions = rule.get("conditions")
+        if not isinstance(conditions, list) or (not allow_incomplete and not conditions):
+            raise AssessmentValidationError(f"{rule_label}.conditions 必须是非空数组")
+        for cond_index, raw_cond in enumerate(conditions):
+            cond_label = f"{rule_label}.conditions[{cond_index}]"
+            cond = _assert_object(raw_cond, cond_label)
+            if cond.keys() - TOTAL_CONDITION_FIELDS:
+                raise AssessmentValidationError(f"{cond_label}包含未知字段")
+            dim_id = _assert_string(
+                cond.get("dimensionId"),
+                f"{cond_label}.dimensionId",
+                allow_empty=allow_incomplete,
+            )
+            operator = cond.get("operator")
+            if operator not in TOTAL_CONDITION_OPERATORS:
+                raise AssessmentValidationError(f"{cond_label}.operator 不合法")
+            if not allow_incomplete and dim_id not in dimension_levels:
+                raise AssessmentValidationError(f"{cond_label}引用了不存在的维度：{dim_id}")
+            if operator in {"gt", "gte", "lt", "lte", "eq"}:
+                for unused in ("min", "max", "levels"):
+                    if cond.get(unused) is not None:
+                        raise AssessmentValidationError(f"{cond_label}.{unused} 不适用于当前比较符")
+                if cond.get("value") is not None or not allow_incomplete:
+                    _assert_number(cond.get("value"), f"{cond_label}.value")
+            elif operator == "between":
+                for unused in ("value", "levels"):
+                    if cond.get(unused) is not None:
+                        raise AssessmentValidationError(f"{cond_label}.{unused} 不适用于区间比较")
+                low = (
+                    _assert_number(cond.get("min"), f"{cond_label}.min")
+                    if (cond.get("min") is not None or not allow_incomplete)
+                    else None
+                )
+                high = (
+                    _assert_number(cond.get("max"), f"{cond_label}.max")
+                    if (cond.get("max") is not None or not allow_incomplete)
+                    else None
+                )
+                if low is not None and high is not None and low > high:
+                    raise AssessmentValidationError(f"{cond_label}的最低分不能大于最高分")
+            else:
+                for unused in ("value", "min", "max"):
+                    if cond.get(unused) is not None:
+                        raise AssessmentValidationError(f"{cond_label}.{unused} 不适用于维度等级匹配")
+                levels = cond.get("levels", [])
+                if not isinstance(levels, list) or any(
+                    not isinstance(item, str) or not item.strip() for item in levels
+                ):
+                    raise AssessmentValidationError(f"{cond_label}.levels 格式错误")
+                if len(set(levels)) != len(levels):
+                    raise AssessmentValidationError(f"{cond_label}.levels 包含重复等级")
+                if not allow_incomplete:
+                    if not levels:
+                        raise AssessmentValidationError(f"{cond_label}至少需要选择一个维度区间")
+                    available = dimension_levels.get(dim_id, set())
+                    missing = [item for item in levels if item not in available]
+                    if missing:
+                        raise AssessmentValidationError(
+                            f"{cond_label}引用的维度区间已不存在：{missing[:8]}"
+                        )
+
+    fallback = block.get("fallback")
+    if fallback is not None:
+        fallback_obj = _assert_object(fallback, "totalScore.fallback")
+        _validate_conditional_total_outcome(
+            fallback_obj,
+            "totalScore.fallback",
+            allowed_fields=TOTAL_CONDITION_FALLBACK_FIELDS,
+            strict_scoring=strict_scoring,
+            allow_incomplete=allow_incomplete,
+        )
+
+
 def _validate_total_score(
     value: Any,
     *,
+    definition: dict[str, Any],
     scoring_type: Any,
     questions: list[dict[str, Any]],
     question_ids: set[str],
@@ -815,6 +981,16 @@ def _validate_total_score(
         raise AssessmentValidationError("totalScore 包含未知字段")
     _assert_string(block.get("title"), "totalScore.title", allow_empty=allow_incomplete)
     _assert_optional_string(block.get("intro"), "totalScore.intro")
+    if block.get("calculationMode") == "conditional":
+        _validate_conditional_total_score(
+            block,
+            definition=definition,
+            strict_scoring=strict_scoring,
+            allow_incomplete=allow_incomplete,
+        )
+        return
+    if "rules" in block or "fallback" in block:
+        raise AssessmentValidationError("非条件计分的总分不能包含 rules 或 fallback")
     reverse, calculation_mode, formula = _validate_score_calculation(
         block,
         "totalScore",
@@ -864,6 +1040,27 @@ def _range_level_names(ranges: Any) -> set[str]:
     }
 
 
+def _total_score_level_names(total: dict[str, Any]) -> set[str]:
+    if total.get("calculationMode") == "conditional":
+        names: set[str] = set()
+        for rule in total.get("rules") or []:
+            if (
+                isinstance(rule, dict)
+                and isinstance(rule.get("level"), str)
+                and rule["level"].strip()
+            ):
+                names.add(rule["level"])
+        fallback = total.get("fallback")
+        if (
+            isinstance(fallback, dict)
+            and isinstance(fallback.get("level"), str)
+            and fallback["level"].strip()
+        ):
+            names.add(fallback["level"])
+        return names
+    return _range_level_names(total.get("scoreRanges"))
+
+
 def _risk_dimension_sources(definition: dict[str, Any]) -> dict[str, set[str]]:
     """「维度区间」规则可引用的来源 → 区间等级名称：维度 ID，或总分（__total__）。"""
     scoring_type = definition.get("scoringType")
@@ -874,7 +1071,7 @@ def _risk_dimension_sources(definition: dict[str, Any]) -> dict[str, set[str]]:
                 sources[dimension["id"]] = _range_level_names(dimension.get("scoreRanges"))
         total = definition.get("totalScore")
         if isinstance(total, dict):
-            sources[RISK_TOTAL_SOURCE_ID] = _range_level_names(total.get("scoreRanges"))
+            sources[RISK_TOTAL_SOURCE_ID] = _total_score_level_names(total)
     elif scoring_type in {"sum", "psqi"}:
         sources[RISK_TOTAL_SOURCE_ID] = _range_level_names(definition.get("scoreRanges"))
     return sources
@@ -1165,7 +1362,12 @@ def _sync_composed_source_reports(definition: dict[str, Any]) -> None:
             only.get("calculationMode", "simple") != "formula"
             and only.get("aggregate", "sum") == "sum"
         )
-        if covers_all and simple_sum:
+        total_block = definition.get("totalScore")
+        conditional_total = (
+            isinstance(total_block, dict)
+            and total_block.get("calculationMode") == "conditional"
+        )
+        if covers_all and simple_sum and not only.get("hidden") and not conditional_total:
             definition["scoringType"] = "sum"
             if definition.get("scoringPreset") != "generic-sum-v1":
                 definition["scoringPreset"] = "generic-sum-v2"
@@ -1748,6 +1950,7 @@ def validate_definition(
                 "id",
                 "title",
                 "intro",
+                "hidden",
                 "questionIds",
                 "reverseQuestionIds",
                 "calculationMode",
@@ -1757,6 +1960,8 @@ def validate_definition(
             }
             if dimension.keys() - allowed_dimension_fields:
                 raise AssessmentValidationError(f"dimensions[{index}]包含未知字段")
+            if "hidden" in dimension and not isinstance(dimension.get("hidden"), bool):
+                raise AssessmentValidationError(f"dimensions[{index}].hidden 必须是布尔值")
             dimension_id = str(dimension.get("id") or "")
             id_parts = dimension_id.split(".")
             if len(id_parts) > 2:
@@ -1844,6 +2049,7 @@ def validate_definition(
                 )
     _validate_total_score(
         definition.get("totalScore"),
+        definition=definition,
         scoring_type=scoring_type,
         questions=questions,
         question_ids=question_ids,

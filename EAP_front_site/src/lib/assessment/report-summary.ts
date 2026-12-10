@@ -6,13 +6,26 @@ export function getResultSummary(result: AssessmentScoreResult): string {
       return `${result.level}（${result.totalScore} 分）`;
     case "match":
       return result.title;
-    case "dimension":
+    case "dimension": {
       if (result.summary) return result.summary;
-      if (result.dimensions.length === 1) {
-        const dim = result.dimensions[0];
-        return `${dim.title}：${dim.level}`;
+      const visible = result.dimensions.filter((d) => !d.hidden);
+      const totalText = result.total
+        ? typeof result.total.score === "number"
+          ? `${result.total.title || "总分"} ${result.total.level}（${result.total.score} 分）`
+          : `${result.total.title || "总分"} ${result.total.level}`.trim()
+        : "";
+      if (visible.length === 0) {
+        return totalText || "已完成测评";
       }
-      return result.dimensions.map((d) => `${d.title} ${d.level}`).join(" · ");
+      if (visible.length === 1) {
+        const dim = visible[0];
+        const single = `${dim.title}：${dim.level}`;
+        return totalText ? `${totalText} · ${single}` : single;
+      }
+      const parts = visible.map((d) => `${d.title} ${d.level}`);
+      if (totalText) parts.unshift(totalText);
+      return parts.join(" · ");
+    }
   }
 }
 

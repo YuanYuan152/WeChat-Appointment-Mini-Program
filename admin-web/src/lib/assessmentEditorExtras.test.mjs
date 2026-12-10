@@ -779,3 +779,68 @@ test("composed scales remap inner scoring formulas with renamed option ids", () 
   assert.equal(copies[1].multiple, true);
   assert.equal(editor.getInnerScoringFormulaError(copies[1]), "");
 });
+
+test("conditional total score validates rules, syncs renamed dimensions and exposes risk levels", () => {
+  const definition = dimensionDefinition();
+  definition.dimensions[0].hidden = true;
+  definition.dimensions[1].hidden = false;
+
+  const conditional = editor.createDefaultConditionalTotalScore(definition, "依恋类型", "按子维度组合判定");
+  assert.equal(editor.isConditionalTotalScore(conditional), true);
+  assert.equal(conditional.rules.length, 1);
+  assert.deepEqual(
+    conditional.rules[0].conditions.map((c) => c.dimensionId),
+    ["emotion", "energy"],
+  );
+  conditional.rules[0].level = "先占型";
+  conditional.rules[0].visitorDescription = "来访说明";
+  conditional.rules[0].analystDescription = "分析说明";
+  definition.totalScore = conditional;
+
+  // hidden: false 规范化后省略，hidden: true 保留
+  const normalized = editor.normalizeAssessmentDefinition(definition);
+  assert.equal(normalized.dimensions[0].hidden, true);
+  assert.equal("hidden" in normalized.dimensions[1], false);
+  assert.deepEqual(errorMessages(definition), []);
+
+  // 条件总分不纳入数值可达分值覆盖面板
+  const summaries = editor.getAssessmentScoreCoverageSummaries(definition);
+  assert.equal(
+    summaries.some((item) => item.path === "totalScore.scoreRanges"),
+    false,
+  );
+
+  // 风险规则可以引用条件总分的结果等级
+  withRisk(definition, {
+    watch: { rules: [dimensionRule("total-watch", editor.RISK_TOTAL_SOURCE_ID, ["先占型"])] },
+  });
+  assert.deepEqual(errorMessages(definition), []);
+
+  // 维度改名和等级改名同步更新条件总分规则
+  definition.totalScore.rules[0].conditions[0] = {
+    dimensionId: "emotion",
+    operator: "level",
+    levels: ["需关注"],
+  };
+  const renamedNext = structuredClone(definition);
+  renamedNext.dimensions[0].id = "closeness";
+  renamedNext.dimensions[0].scoreRanges[1].level = "高水平";
+  const synced = editor.syncRiskDimensionReferences(definition, renamedNext);
+  assert.equal(synced.totalScore.rules[0].conditions[0].dimensionId, "closeness");
+  assert.deepEqual(synced.totalScore.rules[0].conditions[0].levels, ["高水平"]);
+  assert.deepEqual(errorMessages(synced), []);
+
+  // 全部维度隐藏且无默认结果时给出 warning，但不阻塞保存/发布
+  synced.dimensions[1].hidden = true;
+  assert.deepEqual(errorMessages(synced), []);
+  assert.equal(issues(synced, "warning").length, 1);
+
+  // 删除题目不会破坏条件总分
+  const afterRemove = editor.removeQuestionsFromExtras(
+    synced,
+    ["q3"],
+    ["q1", "q2"],
+    synced.questions,
+  );
+  assert.equal(editor.isConditionalTotalScore(afterRemove.totalScore), true);
+});
