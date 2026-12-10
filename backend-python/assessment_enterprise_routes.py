@@ -8,7 +8,7 @@ from uuid import UUID
 
 import qrcode
 import qrcode.image.svg
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
@@ -55,6 +55,7 @@ from enterprise_counselor_service import (
 )
 from enterprise_site_personnel_service import (
     EnterprisePersonnelError,
+    MAX_PHONE_IMPORT_BYTES,
     ROLE_ADMIN,
     ROLE_EMPLOYEE,
     assert_enterprise_deletable,
@@ -62,12 +63,16 @@ from enterprise_site_personnel_service import (
     delete_personnel,
     export_personnel_xlsx,
     generate_personnel,
+    import_personnel_phones,
     login_personnel,
+    login_personnel_by_sms,
     login_required as site_login_required,
     personnel_summaries_by_enterprise_id,
     personnel_summary,
     require_enterprise_site_admin,
     resolve_personnel_from_authorization,
+    reset_personnel_password,
+    send_personnel_sms,
     sync_personnel_enterprise_slug,
 )
 from assessment_report_service import (
@@ -186,6 +191,20 @@ class EnterpriseReportsSubmitPayload(BaseModel):
 class EnterpriseSiteLoginPayload(BaseModel):
     username: str = Field(..., min_length=1, max_length=80)
     password: str = Field(..., min_length=1, max_length=128)
+
+
+class EnterpriseSmsRequest(BaseModel):
+    phone: str = Field(..., min_length=1, max_length=24)
+    purpose: Literal["login", "reset_password"] = "login"
+
+
+class EnterpriseSmsLoginPayload(BaseModel):
+    phone: str = Field(..., min_length=1, max_length=24)
+    code: str = Field(..., min_length=1, max_length=10)
+
+
+class EnterprisePasswordResetPayload(EnterpriseSmsLoginPayload):
+    newPassword: str = Field(..., min_length=6, max_length=32)
 
 
 class EnterpriseReportDownloadTicketPayload(BaseModel):
@@ -426,6 +445,42 @@ def login_enterprise_site(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except EnterprisePersonnelError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@public_router.post("/{slug}/auth/send-code", summary="定制企业站点人员发送短信验证码")
+def send_enterprise_site_code(slug: str, body: EnterpriseSmsRequest, db: Session = Depends(get_db)):
+    try:
+        enterprise = get_enterprise_by_slug(slug)
+        return send_personnel_sms(db, slug=enterprise["slug"], phone=body.phone, purpose=body.purpose)
+    except EnterpriseConfigError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except EnterprisePersonnelError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@public_router.post("/{slug}/auth/sms-login", summary="定制企业站点人员短信登录")
+def login_enterprise_site_by_sms(slug: str, body: EnterpriseSmsLoginPayload, db: Session = Depends(get_db)):
+    try:
+        enterprise = get_enterprise_by_slug(slug)
+        return login_personnel_by_sms(db, slug=enterprise["slug"], phone=body.phone, code=body.code)
+    except EnterpriseConfigError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except EnterprisePersonnelError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@public_router.post("/{slug}/auth/reset-password", summary="定制企业站点人员通过短信修改密码")
+def reset_enterprise_site_password(slug: str, body: EnterprisePasswordResetPayload, db: Session = Depends(get_db)):
+    try:
+        enterprise = get_enterprise_by_slug(slug)
+        reset_personnel_password(
+            db, slug=enterprise["slug"], phone=body.phone, code=body.code, new_password=body.newPassword,
+        )
+    except EnterpriseConfigError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except EnterprisePersonnelError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return {"message": "密码已修改，请使用新密码登录"}
 
 
 @public_router.get("/{slug}/counselors", summary="企业页咨询师：只返回这家勾选的人")
@@ -1465,6 +1520,36 @@ def register_assessment_enterprise_admin_routes(
             target_id=enterprise_id,
         )
         return saved
+
+    @router.post(
+        "/assessment-enterprises/{enterprise_id}/personnel/import-phones",
+        summary="导入定制企业人员手机号",
+    )
+    def import_admin_enterprise_personnel_phones(
+        enterprise_id: str,
+        file: UploadFile = File(...),
+        db: Session = Depends(get_db),
+        _actor: Any = Depends(require_assessment_editor),
+    ):
+        try:
+            get_enterprise_by_id(enterprise_id)
+            if not (file.filename or "").lower().endswith(".xlsx"):
+                raise EnterprisePersonnelError("请上传 .xlsx 格式的 Excel 文件")
+            result = import_personnel_phones(db, enterprise_id, file.file.read(MAX_PHONE_IMPORT_BYTES + 1))
+        except EnterpriseConfigError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except EnterprisePersonnelError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        _audit(
+            db,
+            _actor,
+            action_type="ENTERPRISE_PERSONNEL_PHONE_IMPORT",
+            action_label="导入企业人员手机号",
+            summary=f"匹配 {result['matchedCount']} 人，更新 {result['updatedCount']} 人",
+            target_type="Enterprise",
+            target_id=enterprise_id,
+        )
+        return result
 
     @router.get(
         "/assessment-enterprises/{enterprise_id}/personnel/export",

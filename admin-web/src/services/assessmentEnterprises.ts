@@ -280,6 +280,15 @@ export function exportEnterprisePersonnel(enterpriseId: string, role: Enterprise
   );
 }
 
+export function importEnterprisePersonnelPhones(enterpriseId: string, file: File) {
+  const body = new FormData();
+  body.append("file", file);
+  return apiRequest<{ matchedCount: number; updatedCount: number }>(
+    `${BASE_PATH}/${encodeURIComponent(enterpriseId)}/personnel/import-phones`,
+    { method: "POST", body },
+  );
+}
+
 export function deleteEnterprisePersonnel(enterpriseId: string) {
   return apiRequest<{ message: string; deletedCount: number }>(
     `${BASE_PATH}/${encodeURIComponent(enterpriseId)}/personnel`,

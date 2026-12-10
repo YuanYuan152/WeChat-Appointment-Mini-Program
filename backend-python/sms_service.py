@@ -15,13 +15,13 @@ from app_time import china_now
 from config import settings
 from models import AppSmsVerification
 
-PHONE_PATTERN = re.compile(r"^1\d{10}$")
+PHONE_PATTERN = re.compile(r"1[0-9]{10}")
 logger = logging.getLogger(__name__)
 
 
 def normalize_phone(phone: str) -> str:
     phone = (phone or "").strip()
-    if not PHONE_PATTERN.match(phone):
+    if not PHONE_PATTERN.fullmatch(phone):
         raise HTTPException(status_code=400, detail="请输入有效的中国大陆手机号")
     return phone
 
@@ -133,12 +133,13 @@ def _assert_resend_allowed(db: Session, mobile: str, purpose: str, now) -> None:
 
 
 RESET_PASSWORD_PURPOSES = frozenset({"admin_reset_password", "reset_password"})
+ENTERPRISE_RESET_PASSWORD_PREFIX = "ent-reset:"
 
 
 def _dispatch_sms(mobile: str, code: str, purpose: str = "login") -> None:
     if settings.SMS_MOCK:
         return
-    if purpose in RESET_PASSWORD_PURPOSES:
+    if purpose in RESET_PASSWORD_PURPOSES or purpose.startswith(ENTERPRISE_RESET_PASSWORD_PREFIX):
         if not settings.tencent_sms_base_configured:
             logger.error(
                 "sms_provider_unavailable",

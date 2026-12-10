@@ -6,15 +6,21 @@ import string
 from io import BytesIO
 from typing import Any, Iterable, Optional
 from urllib.parse import quote
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile, ZipFile
 
 from fastapi import HTTPException, Response
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils.exceptions import InvalidFileException
 from sqlalchemy.orm import Session
 
+from app_time import china_now
 from auth import create_access_token, decode_token
-from models import AppAccount, EnterpriseSitePersonnel
+from config import settings
+from models import AppAccount, AppSmsVerification, EnterpriseSitePersonnel
 from password_utils import hash_password, verify_password
+from sms_service import ENTERPRISE_RESET_PASSWORD_PREFIX, normalize_phone, send_verification_code, verify_code
 
 ENTERPRISE_SITE_TOKEN_TYP = "enterprise_site"
 ROLE_EMPLOYEE = "employee"
@@ -30,6 +36,12 @@ RANDOM_PASSWORD_ALPHABET = string.ascii_letters + string.digits
 MAX_EMPLOYEES = 2000
 MAX_ADMINS = 200
 EXCEL_HEADERS = ["账号", "密码", "电话", "工号", "姓名"]
+MAX_PHONE_IMPORT_BYTES = 5 * 1024 * 1024
+PHONE_IMPORT_HEADERS = {
+    "username": {"账号", "账户", "登录账号", "username"},
+    "emp_no": {"工号", "员工工号", "empno"},
+    "phone": {"电话", "手机号", "手机号码", "联系电话", "phone", "mobile"},
+}
 
 
 class EnterprisePersonnelError(Exception):
@@ -172,6 +184,118 @@ def delete_personnel(db: Session, enterprise_id: str) -> int:
     return count
 
 
+def _excel_text(value: Any) -> str:
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return "" if value is None else str(value).strip()
+
+
+def _employee_number(value: str) -> str:
+    return (value.lstrip("0") or "0") if value.isascii() and value.isdigit() else value.casefold()
+
+
+def _read_phone_import(content: bytes) -> list[tuple[int, str, str, str]]:
+    if len(content) > MAX_PHONE_IMPORT_BYTES:
+        raise EnterprisePersonnelError("Excel 文件不能超过 5 MB", status_code=413)
+    try:
+        with ZipFile(BytesIO(content)) as archive:
+            if sum(entry.file_size for entry in archive.infolist()) > 32 * 1024 * 1024:
+                raise EnterprisePersonnelError("Excel 文件解压后过大", status_code=413)
+        workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
+        try:
+            sheet = workbook.worksheets[0]
+            sheet.reset_dimensions()
+            rows = sheet.iter_rows(values_only=True, max_col=64)
+            headers = tuple(_excel_text(cell).casefold() for cell in next(rows, ()))
+            columns: dict[str, int] = {}
+            for name, aliases in PHONE_IMPORT_HEADERS.items():
+                matches = [index for index, header in enumerate(headers) if header in aliases]
+                if len(matches) > 1:
+                    raise EnterprisePersonnelError("Excel 首行存在重复的账号、工号或手机号列")
+                if matches:
+                    columns[name] = matches[0]
+            if "phone" not in columns or not ({"username", "emp_no"} & columns.keys()):
+                raise EnterprisePersonnelError("Excel 首行须包含「手机号」或「电话」，以及「账号」或「工号」")
+
+            result = []
+            for number, row in enumerate(rows, start=2):
+                if number > MAX_EMPLOYEES + MAX_ADMINS + 1:
+                    raise EnterprisePersonnelError("Excel 最多支持 2200 行人员数据")
+                phone = _excel_text(row[columns["phone"]])
+                if not phone:
+                    continue
+                try:
+                    phone = normalize_phone(phone)
+                except HTTPException as exc:
+                    raise EnterprisePersonnelError(f"第 {number} 行手机号无效") from exc
+                username = _excel_text(row[columns["username"]]) if "username" in columns else ""
+                emp_no = _excel_text(row[columns["emp_no"]]) if "emp_no" in columns else ""
+                result.append((number, username, emp_no, phone))
+            if not result:
+                raise EnterprisePersonnelError("Excel 中没有填写手机号的人员行")
+            return result
+        finally:
+            workbook.close()
+    except (BadZipFile, InvalidFileException, IndexError, KeyError, ParseError, ValueError) as exc:
+        raise EnterprisePersonnelError("无法读取 Excel，请上传有效的 .xlsx 文件") from exc
+
+
+def _lock_personnel(query):
+    return query.with_for_update().with_hint(EnterpriseSitePersonnel, "WITH (UPDLOCK, HOLDLOCK)", "mssql")
+
+
+def import_personnel_phones(db: Session, enterprise_id: str, content: bytes) -> dict[str, int]:
+    imported = _read_phone_import(content)
+    people = _lock_personnel(
+        db.query(EnterpriseSitePersonnel)
+        .filter(EnterpriseSitePersonnel.EnterpriseId == enterprise_id)
+        .order_by(EnterpriseSitePersonnel.Id)
+    ).all()
+    if not people:
+        raise EnterprisePersonnelError("请先生成该企业的人员表", status_code=404)
+    by_username = {person.Username.casefold(): person for person in people}
+    by_emp_no: dict[str, list[EnterpriseSitePersonnel]] = {}
+    for person in people:
+        if person.EmpNo:
+            by_emp_no.setdefault(_employee_number(person.EmpNo), []).append(person)
+
+    updates: dict[int, tuple[int, str]] = {}
+    for number, username, emp_no, phone in imported:
+        person = by_username.get(username.casefold()) if username else None
+        matches = by_emp_no.get(_employee_number(emp_no), []) if emp_no else []
+        if not username and len(matches) == 1:
+            person = matches[0]
+        if person is None or (emp_no and person not in matches):
+            raise EnterprisePersonnelError(f"第 {number} 行的账号或工号无法匹配该企业人员")
+        if person.Id in updates:
+            raise EnterprisePersonnelError(f"第 {number} 行与第 {updates[person.Id][0]} 行匹配到同一人员")
+        updates[person.Id] = (number, phone)
+
+    occupied: dict[str, int] = {}
+    for person in people:
+        number, phone = updates.get(person.Id, (0, (person.Phone or "").strip()))
+        if not phone:
+            continue
+        if phone in occupied and (number or occupied[phone]):
+            raise EnterprisePersonnelError(f"第 {number or occupied[phone]} 行的手机号与同企业其他人员重复")
+        occupied[phone] = number
+
+    changed = 0
+    for person in people:
+        if person.Id not in updates or person.Phone == updates[person.Id][1]:
+            continue
+        if person.Phone:
+            db.query(AppSmsVerification).filter(
+                AppSmsVerification.Mobile == person.Phone,
+                AppSmsVerification.Purpose.in_([_sms_purpose(person, "login"), _sms_purpose(person, "reset_password")]),
+                AppSmsVerification.UsedAt.is_(None),
+            ).update({AppSmsVerification.UsedAt: china_now()}, synchronize_session=False)
+        person.Phone = updates[person.Id][1]
+        changed += 1
+    db.commit()
+    return {"matchedCount": len(updates), "updatedCount": changed}
+
+
 def export_personnel_xlsx(db: Session, enterprise_id: str, role: str) -> Response:
     if role not in VALID_ROLES:
         raise EnterprisePersonnelError("导出角色无效")
@@ -239,6 +363,60 @@ def login_personnel(db: Session, *, slug: str, username: str, password: str) -> 
     )
     if not row or not verify_password(secret, row.PasswordHash):
         raise EnterprisePersonnelError("账号或密码错误", status_code=401)
+    return _personnel_login_response(row)
+
+
+def _sms_purpose(person: EnterpriseSitePersonnel, purpose: str) -> str:
+    prefix = ENTERPRISE_RESET_PASSWORD_PREFIX if purpose == "reset_password" else "ent-login:"
+    return f"{prefix}{person.Id}"
+
+
+def _personnel_for_sms(db: Session, slug: str, phone: str) -> EnterpriseSitePersonnel:
+    people = _lock_personnel(
+        db.query(EnterpriseSitePersonnel).filter(
+            EnterpriseSitePersonnel.EnterpriseSlug == slug,
+            EnterpriseSitePersonnel.Phone == phone,
+        )
+    ).limit(2).all()
+    if len(people) != 1:
+        raise EnterprisePersonnelError("该手机号无法用于此企业站点，请联系企业 EAP 管理员", status_code=403)
+    return people[0]
+
+
+def send_personnel_sms(db: Session, *, slug: str, phone: str, purpose: str) -> dict[str, Any]:
+    if settings.APP_ENV == "production" and settings.SMS_MOCK:
+        raise EnterprisePersonnelError("短信服务暂不可用", status_code=503)
+    mobile = normalize_phone(phone)
+    person = _personnel_for_sms(db, slug, mobile)
+    result = send_verification_code(db, mobile, _sms_purpose(person, purpose))
+    return {
+        **result,
+        "resendIn": max(1, settings.SMS_RESEND_INTERVAL_SECONDS),
+        "codeLength": settings.SMS_CODE_LENGTH,
+    }
+
+
+def login_personnel_by_sms(db: Session, *, slug: str, phone: str, code: str) -> dict[str, Any]:
+    mobile = normalize_phone(phone)
+    person = _personnel_for_sms(db, slug, mobile)
+    verify_code(db, mobile, code, _sms_purpose(person, "login"), commit=False)
+    result = _personnel_login_response(person)
+    db.commit()
+    return result
+
+
+def reset_personnel_password(db: Session, *, slug: str, phone: str, code: str, new_password: str) -> None:
+    if not new_password.strip() or len(new_password.encode("utf-8")) > 72:
+        raise EnterprisePersonnelError("新密码不能为空，且最多为 72 字节")
+    mobile = normalize_phone(phone)
+    person = _personnel_for_sms(db, slug, mobile)
+    verify_code(db, mobile, code, _sms_purpose(person, "reset_password"), commit=False)
+    person.PasswordHash = hash_password(new_password)
+    person.PasswordExport = ""
+    db.commit()
+
+
+def _personnel_login_response(row: EnterpriseSitePersonnel) -> dict[str, Any]:
     token, expires = create_access_token(
         {
             "sub": f"enterprise-site:{row.Id}",
@@ -342,6 +520,7 @@ def _public_profile(row: EnterpriseSitePersonnel) -> dict[str, Any]:
         "role": row.Role,
         "realName": row.RealName or "",
         "empNo": row.EmpNo or "",
+        "hasPhone": bool(row.Phone),
     }
 
 

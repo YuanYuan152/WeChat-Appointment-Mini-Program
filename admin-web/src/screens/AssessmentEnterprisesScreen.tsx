@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
 import { AppRoute, useAppRoute } from "@/components/AppRoute";
@@ -31,6 +31,7 @@ import {
   fetchSharedEapAudios,
   generateAssessmentEnterpriseQrCode,
   generateEnterprisePersonnel,
+  importEnterprisePersonnelPhones,
   saveAssessmentEnterprise,
   saveAssessmentEnterpriseDefault,
 } from "@/services/assessmentEnterprises";
@@ -189,7 +190,7 @@ function AssessmentEnterprisesContent() {
             onClose={() => setPersonnelTarget(undefined)}
             onGenerate={async (input) => {
               await generateEnterprisePersonnel(personnelTarget.id, input);
-              showNotice("success", "人员表已生成，请导出后发给企业");
+              showNotice("success", "人员表已生成，可以导入手机号或导出账号表");
               setPersonnelTarget(undefined);
               await load();
             }}
@@ -304,6 +305,7 @@ function AssessmentEnterprisesContent() {
                             <TableActionButton onClick={() => setPersonnelTarget(item)}>生成人员表</TableActionButton>
                           ) : (
                             <>
+                              <ImportPersonnelPhonesButton enterpriseId={item.id} onNotice={showNotice} />
                               <TableActionButton
                                 onClick={() => {
                                   void exportEnterprisePersonnel(item.id, "employee")
@@ -378,7 +380,7 @@ function AssessmentEnterprisesContent() {
           onClose={() => setPersonnelTarget(undefined)}
           onGenerate={async (input) => {
             await generateEnterprisePersonnel(personnelTarget.id, input);
-            showNotice("success", "人员表已生成，请导出后发给企业");
+            showNotice("success", "人员表已生成，可以导入手机号或导出账号表");
             setPersonnelTarget(undefined);
             await load();
           }}
@@ -1531,6 +1533,7 @@ function EnterprisePersonnelPanel({
           <span className="text-sm text-[var(--lxxl-muted)]">
             员工 {summary?.employeeCount || 0} / 管理员 {summary?.adminCount || 0}
           </span>
+          <ImportPersonnelPhonesButton enterpriseId={enterpriseId} onNotice={onNotice} />
           <TableActionButton
             onClick={() => {
               void exportEnterprisePersonnel(enterpriseId, "employee")
@@ -1581,6 +1584,78 @@ function EnterprisePersonnelPanel({
         />
       )}
     </div>
+  );
+}
+
+function ImportPersonnelPhonesButton({
+  enterpriseId,
+  onNotice,
+}: {
+  enterpriseId: string;
+  onNotice: (type: "success", text: string) => void;
+}) {
+  const id = useId();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [file, setFile] = useState<File>();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  return (
+    <>
+      <TableActionButton onClick={() => dialog.current?.showModal()}>导入手机号</TableActionButton>
+      <dialog
+        ref={dialog}
+        aria-labelledby={id}
+        className="m-auto w-[calc(100%-2rem)] max-w-lg rounded-2xl bg-white p-6 shadow-xl backdrop:bg-black/30"
+        onCancel={(event) => {
+          if (saving) event.preventDefault();
+        }}
+        onClose={() => {
+          setFile(undefined);
+          setError("");
+        }}
+      >
+        <h3 id={id} className="text-lg font-semibold">导入人员手机号</h3>
+        <p className="mt-2 text-sm text-[var(--lxxl-muted)]">
+          可在导出的员工或管理员账号表中填写「电话」后上传。也可上传 .xlsx 文件，首个工作表的首行包含「账号」或「工号」，以及「手机号」或「电话」。空白手机号会跳过，填入的号码会更新该人员的绑定。
+        </p>
+        <input
+          aria-label="选择手机号 Excel 文件"
+          className="mt-4 w-full text-sm"
+          type="file"
+          accept=".xlsx"
+          disabled={saving}
+          onChange={(event) => {
+            setFile(event.target.files?.[0]);
+            setError("");
+            event.currentTarget.value = "";
+          }}
+        />
+        {file && <p className="mt-2 break-all text-sm">{file.name}</p>}
+        {error && <p className="mt-3 text-sm text-[#A13F37]" role="alert">{error}</p>}
+        <div className="mt-5 flex justify-end gap-3">
+          <QueryResetButton disabled={saving} onClick={() => dialog.current?.close()}>取消</QueryResetButton>
+          <QueryButton
+            className="!w-auto px-4"
+            disabled={!file || saving}
+            onClick={() => {
+              if (!file || saving) return;
+              setError("");
+              setSaving(true);
+              void importEnterprisePersonnelPhones(enterpriseId, file)
+                .then(({ matchedCount, updatedCount }) => {
+                  dialog.current?.close();
+                  onNotice("success", `匹配 ${matchedCount} 人，更新 ${updatedCount} 个手机号`);
+                })
+                .catch((err) => setError(err instanceof Error ? err.message : "手机号导入失败"))
+                .finally(() => setSaving(false));
+            }}
+          >
+            {saving ? "导入中…" : "导入"}
+          </QueryButton>
+        </div>
+      </dialog>
+    </>
   );
 }
 

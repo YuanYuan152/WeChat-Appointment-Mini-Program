@@ -114,6 +114,7 @@ const actionTypeLabels: Record<string, string> = {
   ENTERPRISE_AUDIO_SAVE: "保存企业音画",
   ENTERPRISE_AUDIO_DELETE: "删除企业音画",
   ENTERPRISE_PERSONNEL_GENERATE: "生成企业人员账号",
+  ENTERPRISE_PERSONNEL_PHONE_IMPORT: "导入企业人员手机号",
   ENTERPRISE_PERSONNEL_EXPORT: "导出企业人员表",
   ENTERPRISE_PERSONNEL_DELETE: "删除企业人员表",
   DEFINITION_CREATE: "新建量表",
@@ -415,6 +416,7 @@ export function OperationLogsPanel({
                 <option value="ENTERPRISE_AUDIO_SAVE">保存企业音画</option>
                 <option value="ENTERPRISE_AUDIO_DELETE">删除企业音画</option>
                 <option value="ENTERPRISE_PERSONNEL_GENERATE">生成企业人员账号</option>
+                <option value="ENTERPRISE_PERSONNEL_PHONE_IMPORT">导入企业人员手机号</option>
                 <option value="ENTERPRISE_PERSONNEL_EXPORT">导出企业人员表</option>
                 <option value="ENTERPRISE_PERSONNEL_DELETE">删除企业人员表</option>
               </optgroup>
