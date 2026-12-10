@@ -1059,6 +1059,35 @@ class EnterpriseLearningEvent(Base):
     CreatedAt = Column(DateTime, default=utc_naive_now, nullable=False)
 
 
+class EnterpriseReportDownloadTicket(Base):
+    """企业站报告下载票据：微信等内置浏览器转到系统浏览器下载本人报告用。
+
+    只存票据的 SHA-256，不存明文；短时有效、兑换一次即作废，且绑定企业、
+    站点人员与签发时校验过归属的报告 PublicId。
+    """
+
+    __tablename__ = "EnterpriseReportDownloadTicket"
+    __table_args__ = (
+        UniqueConstraint("TokenHash", name="UQ_EnterpriseReportDownloadTicket_TokenHash"),
+        Index(
+            "IX_EnterpriseReportDownloadTicket_Person_Created",
+            "PersonnelId",
+            "CreatedAt",
+        ),
+        Index("IX_EnterpriseReportDownloadTicket_Expires", "ExpiresAt"),
+    )
+
+    Id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    TokenHash = Column(CHAR(64), nullable=False)
+    EnterpriseId = Column(String(64), nullable=False)
+    EnterpriseSlug = Column(String(80), nullable=False)
+    PersonnelId = Column(Integer, nullable=False)
+    ReportPublicIdsJson = Column(UnicodeText, nullable=False)
+    ExpiresAt = Column(DateTime, nullable=False)
+    UsedAt = Column(DateTime, nullable=True)
+    CreatedAt = Column(DateTime, default=utc_naive_now, nullable=False)
+
+
 class EnterpriseOnboardingProgress(Base):
     """企业站入职测评进度：按站点人员账号隔离，支持跨设备续答。
 

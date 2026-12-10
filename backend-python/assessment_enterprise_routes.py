@@ -90,6 +90,11 @@ from enterprise_data_service import (
     report_structure,
     scoring_variant_applied,
 )
+from enterprise_report_download_service import (
+    ReportDownloadError,
+    issue_report_download_ticket,
+    redeem_report_download_ticket,
+)
 from enterprise_onboarding_progress_service import (
     OnboardingProgressConflict,
     OnboardingProgressError,
@@ -181,6 +186,14 @@ class EnterpriseReportsSubmitPayload(BaseModel):
 class EnterpriseSiteLoginPayload(BaseModel):
     username: str = Field(..., min_length=1, max_length=80)
     password: str = Field(..., min_length=1, max_length=128)
+
+
+class EnterpriseReportDownloadTicketPayload(BaseModel):
+    publicIds: list[str] = Field(..., min_length=1, max_length=20)
+
+
+class EnterpriseReportDownloadRedeemPayload(BaseModel):
+    ticket: str = Field(..., min_length=1, max_length=128)
 
 
 class EnterpriseLearningEventPayload(BaseModel):
@@ -584,6 +597,85 @@ def submit_enterprise_assessment_reports(
         "savedCount": len(saved),
         "reports": saved,
     }
+
+
+def _reject_insecure_transport(forwarded_proto: Optional[str]) -> None:
+    """生产环境下，反向代理明确标记为明文 HTTP 的请求不处理下载票据。"""
+    if settings.APP_ENV != "production" or not forwarded_proto:
+        return
+    if forwarded_proto.split(",")[0].strip().lower() == "http":
+        raise HTTPException(status_code=403, detail="请使用 HTTPS 访问后再下载报告")
+
+
+def _no_store(response: Response) -> None:
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Referrer-Policy"] = "no-referrer"
+
+
+def _published_definition(assessment_id: str) -> Optional[dict[str, Any]]:
+    return get_assessment_store().get_published(assessment_id).get("definition")
+
+
+@public_router.post(
+    "/{slug}/reports/download-ticket",
+    summary="为本人报告签发一次性短时下载票据（内置浏览器转系统浏览器下载）",
+)
+def issue_enterprise_report_download_ticket(
+    slug: str,
+    body: EnterpriseReportDownloadTicketPayload,
+    response: Response,
+    authorization: Optional[str] = Header(None),
+    x_forwarded_proto: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    _no_store(response)
+    _reject_insecure_transport(x_forwarded_proto)
+    try:
+        enterprise = get_enterprise_by_slug(slug)
+    except EnterpriseConfigError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if not site_login_required(db, enterprise["slug"]):
+        # 未启用人员登录的站点在系统浏览器打开原页面即可，不签发票据
+        raise HTTPException(status_code=403, detail="该站点未启用人员登录，无需下载票据")
+    person = _require_site_person(db, enterprise, authorization, "请先登录后再下载报告")
+    try:
+        return issue_report_download_ticket(
+            db,
+            enterprise=enterprise,
+            person=person,
+            public_ids=body.publicIds,
+        )
+    except ReportDownloadError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@public_router.post(
+    "/{slug}/reports/download-ticket/redeem",
+    summary="兑换下载票据（一次性），返回本人报告内容用于生成 PDF",
+)
+def redeem_enterprise_report_download_ticket(
+    slug: str,
+    body: EnterpriseReportDownloadRedeemPayload,
+    response: Response,
+    x_forwarded_proto: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    _no_store(response)
+    _reject_insecure_transport(x_forwarded_proto)
+    try:
+        enterprise = get_enterprise_by_slug(slug)
+    except EnterpriseConfigError as exc:
+        raise HTTPException(status_code=410, detail="下载链接已失效") from exc
+    try:
+        return redeem_report_download_ticket(
+            db,
+            enterprise=enterprise,
+            ticket=body.ticket,
+            published_lookup=_published_definition,
+        )
+    except ReportDownloadError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 @public_router.post("/{slug}/learning-events", summary="企业站知识库学习行为回传")
