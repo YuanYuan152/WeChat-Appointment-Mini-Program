@@ -585,6 +585,48 @@ test("composed scale synced to a single sum result drops the total score", () =>
   assert.deepEqual(removed.totalScore.questionIds, ["q2", "q3"]);
 });
 
+test("composing a single parent copies its total score", () => {
+  const parent = { ...dimensionDefinition(), id: "parent-a", title: "母量表 A" };
+  parent.totalScore = {
+    ...editor.createDefaultTotalScore(parent),
+    title: "综合总分",
+    intro: "全部题目相加",
+  };
+  const composed = editor.composeAssessmentDefinition("组合量表", [parent]);
+  assert.equal(composed.totalScore.title, "综合总分");
+  assert.equal(composed.totalScore.intro, "全部题目相加");
+  assert.deepEqual(composed.totalScore.questionIds, ["q1", "q2", "q3"]);
+  assert.deepEqual(
+    composed.totalScore.scoreRanges.map((item) => item.visitorDescription),
+    parent.totalScore.scoreRanges.map((item) => item.visitorDescription),
+  );
+  // 单一母量表的总分只复制为组合量表总分，不再重复成一个维度
+  assert.ok(!composed.sourceReports[0].dimensions.some((item) => item.id.endsWith("-total")));
+});
+
+test("composing several parents keeps each parent's total as a source result", () => {
+  const parentA = { ...dimensionDefinition(), id: "parent-a", title: "母量表 A" };
+  parentA.totalScore = { ...editor.createDefaultTotalScore(parentA), title: "A 总分" };
+  const parentB = { ...dimensionDefinition(), id: "parent-b", title: "母量表 B" };
+  const composed = editor.composeAssessmentDefinition("组合量表", [parentA, parentB]);
+  assert.equal(composed.totalScore, undefined);
+  const reportA = composed.sourceReports.find((item) => item.sourceId === "parent-a");
+  assert.deepEqual(reportA.dimensions.map((item) => item.id), ["emotion", "energy", "parent-a-total"]);
+  const total = reportA.dimensions[2];
+  assert.equal(total.title, "A 总分");
+  assert.deepEqual(total.questionIds, ["q1", "q2", "q3"]);
+  assert.deepEqual(
+    total.scoreRanges.map((item) => item.visitorDescription),
+    parentA.totalScore.scoreRanges.map((item) => item.visitorDescription),
+  );
+  const reportB = composed.sourceReports.find((item) => item.sourceId === "parent-b");
+  assert.ok(!reportB.dimensions.some((item) => item.id.endsWith("-total")));
+
+  const synced = editor.syncComposedSourceReports(composed);
+  assert.equal(synced.scoringType, "dimension");
+  assert.ok(synced.dimensions.some((item) => item.id === "parent-a-total"));
+});
+
 // ---------------------------------------------------------------------------
 // 多选题与题内计分
 // ---------------------------------------------------------------------------

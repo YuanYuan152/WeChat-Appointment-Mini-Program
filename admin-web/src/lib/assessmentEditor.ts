@@ -2305,6 +2305,26 @@ export function buildSourceReports(
           normalizeScoreRanges(dimension.scoreRanges) ||
           createDefaultScoreRanges(definition.questions, remapQuestionIds(dimension.questionIds, idMap)),
       }));
+      // 多份母量表组合时，母量表的按题目总分作为该来源的「总分」结果带过来（单一母量表直接复制为总分）
+      const total = sources.length > 1 ? parent.totalScore : undefined;
+      if (total && !isConditionalTotalScore(total)) {
+        const totalQuestionIds = remapQuestionIds(total.questionIds, idMap);
+        if (totalQuestionIds.length) {
+          dimensions.push({
+            id: `${source.id}-total`,
+            title: total.title?.trim() || "总分",
+            ...(total.intro ? { intro: total.intro } : {}),
+            questionIds: totalQuestionIds,
+            reverseQuestionIds: remapQuestionIds(total.reverseQuestionIds, idMap),
+            calculationMode: total.calculationMode === "formula" ? "formula" : "simple",
+            aggregate: total.aggregate || "sum",
+            ...(total.calculationMode === "formula" && total.formula ? { formula: total.formula } : {}),
+            scoreRanges:
+              normalizeScoreRanges(total.scoreRanges) ||
+              createDefaultScoreRanges(definition.questions, totalQuestionIds),
+          });
+        }
+      }
     } else if (parent?.scoringType === "dark-light") {
       dimensions = darkTraitDimensions(idMap);
     } else if (parent?.matchResults?.length) {
@@ -2521,6 +2541,40 @@ export function syncComposedSourceReports(
   };
 }
 
+/** 单一母量表组合时复制母量表总分；题目 ID 按组合后的 ID 改写，引用不到的维度时不复制。 */
+function copyParentTotalScore(
+  total: AssessmentTotalScore,
+  idMap: Map<string, string>,
+  dimensions: AssessmentDimension[],
+): AssessmentTotalScore | undefined {
+  if (isConditionalTotalScore(total)) {
+    const dimensionIds = new Set(dimensions.map((dimension) => dimension.id));
+    const resolvable = total.rules.every((rule) =>
+      rule.conditions.every((condition) => dimensionIds.has(condition.dimensionId)),
+    );
+    return resolvable ? structuredClone(total) : undefined;
+  }
+  const questionIds = remapQuestionIds(total.questionIds, idMap);
+  if (questionIds.length === 0) {
+    return undefined;
+  }
+  let formula = total.formula || "";
+  if (total.calculationMode === "formula" && formula) {
+    const knownIds = [...idMap.keys(), ...questionIds];
+    for (const [previousId, nextId] of idMap) {
+      if (previousId !== nextId) {
+        formula = replaceFormulaQuestionId(formula, previousId, nextId, knownIds);
+      }
+    }
+  }
+  return {
+    ...structuredClone(total),
+    questionIds,
+    reverseQuestionIds: remapQuestionIds(total.reverseQuestionIds, idMap),
+    formula: total.calculationMode === "formula" ? formula : total.formula,
+  };
+}
+
 /**
  * 把多份母量表的题目复制进一份新的通用计分草稿。
  * 母量表本身不会被修改。题目保留来源，便于之后按母量表批量删除。
@@ -2694,6 +2748,12 @@ export function composeAssessmentDefinition(
       throw new Error("所选维度量表没有可复制的维度题目");
     }
     definition.dimensions = dimensions;
+    if (singleSource && primary.totalScore) {
+      const total = copyParentTotalScore(primary.totalScore, sourceMaps[0].idMap, dimensions);
+      if (total) {
+        definition.totalScore = total;
+      }
+    }
   } else {
     const reverseQuestionIds = new Set<string>();
     for (const { definition: source, idMap } of sourceMaps) {

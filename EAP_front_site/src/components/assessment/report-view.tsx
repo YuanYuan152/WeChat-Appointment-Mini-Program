@@ -70,6 +70,21 @@ function ProfileSections({ model }: { model: ReportVisualModel }) {
         </div>
       ) : null}
 
+      {/* 总分解读放在报告开头、各维度之前；未配置总分时不显示 */}
+      {model.hero ? (
+        <HeroScoreCard
+          caption={
+            model.hero.conditional
+              ? "综合判定"
+              : model.hero.id === "total"
+                ? "总分"
+                : "综合得分"
+          }
+          eyebrow="整体结果"
+          item={model.hero}
+        />
+      ) : null}
+
       {model.quadrants.length ? (
         <div className="grid gap-4 sm:grid-cols-2">
           {model.quadrants.map((quadrant) => (
@@ -109,21 +124,6 @@ function ProfileSections({ model }: { model: ReportVisualModel }) {
           ))}
         </section>
       ))}
-
-      {/* 总分单独放最后；未配置总分时不显示 */}
-      {model.hero ? (
-        <HeroScoreCard
-          caption={
-            model.hero.conditional
-              ? "综合判定"
-              : model.hero.id === "total"
-                ? "总分"
-                : "综合得分"
-          }
-          eyebrow="整体结果"
-          item={model.hero}
-        />
-      ) : null}
     </>
   );
 }

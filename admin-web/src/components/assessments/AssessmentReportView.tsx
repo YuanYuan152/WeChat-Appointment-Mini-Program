@@ -158,6 +158,15 @@ function EapReport({ detail }: { detail: EapAssessmentReportDetail }) {
   );
 }
 
+/** 组合量表里母量表的「总分」维度排在其余维度前面，其余保持原顺序。 */
+function totalDimensionsFirst<T extends { id: string }>(dimensions: T[]): T[] {
+  const totals = dimensions.filter((dimension) => dimension.id.endsWith("-total"));
+  if (!totals.length || totals.length === dimensions.length) {
+    return dimensions;
+  }
+  return [...totals, ...dimensions.filter((dimension) => !dimension.id.endsWith("-total"))];
+}
+
 function ScoreResult({
   assessment,
   result,
@@ -198,19 +207,7 @@ function ScoreResult({
               {result.summary}
             </section>
           )}
-          <section className="rounded-2xl border border-[var(--lxxl-border)] bg-white p-5">
-            <h5 className="font-semibold">维度结果</h5>
-            <div className="mt-4 grid gap-4 lg:grid-cols-2">
-              {result.dimensions.map((dimension) => (
-                <DimensionResult
-                  assessment={assessment}
-                  dimension={dimension}
-                  key={dimension.id}
-                />
-              ))}
-            </div>
-          </section>
-          {/* 总分单独放最后；未配置总分时不显示 */}
+          {/* 总分放在各维度之前；未配置总分时不显示 */}
           {result.total && (
             <section className="rounded-2xl border border-[var(--lxxl-border)] bg-white p-6">
               <div className="grid gap-6 md:grid-cols-[220px_minmax(0,1fr)] md:items-center">
@@ -256,6 +253,18 @@ function ScoreResult({
               </div>
             </section>
           )}
+          <section className="rounded-2xl border border-[var(--lxxl-border)] bg-white p-5">
+            <h5 className="font-semibold">维度结果</h5>
+            <div className="mt-4 grid gap-4 lg:grid-cols-2">
+              {totalDimensionsFirst(result.dimensions).map((dimension) => (
+                <DimensionResult
+                  assessment={assessment}
+                  dimension={dimension}
+                  key={dimension.id}
+                />
+              ))}
+            </div>
+          </section>
         </div>
       );
     case "match": {

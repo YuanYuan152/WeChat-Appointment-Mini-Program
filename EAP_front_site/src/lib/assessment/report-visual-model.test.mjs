@@ -99,6 +99,35 @@ test("composed scale groups dimensions by parent scale", () => {
   assert.deepEqual(model.bars.map((item) => item.title), ["总分", "总分"]);
 });
 
+test("composed scale lists each parent's total before its dimensions", () => {
+  const assessment = {
+    scoringType: "dimension",
+    composedFrom: [{ id: "scl" }, { id: "phq" }],
+    sourceReports: [
+      { sourceId: "scl", sourceTitle: "SCL", dimensions: [{ id: "mood" }, { id: "sleep" }, { id: "scl-total" }] },
+      { sourceId: "phq", sourceTitle: "PHQ-9", dimensions: [{ id: "phq-total" }] },
+    ],
+    dimensions: [
+      { id: "mood", title: "情绪", scoreRanges: [range(0, 10, "平稳")] },
+      { id: "sleep", title: "睡眠", scoreRanges: [range(0, 10, "平稳")] },
+      { id: "scl-total", title: "总分", scoreRanges: [range(0, 20, "平稳")] },
+      { id: "phq-total", title: "总分", scoreRanges: [range(0, 27, "轻度")] },
+    ],
+  };
+  const model = visual.buildReportVisualModel(assessment, {
+    type: "dimension",
+    dimensions: [
+      { id: "mood", title: "情绪", score: 3, level: "平稳" },
+      { id: "sleep", title: "睡眠", score: 4, level: "平稳" },
+      { id: "scl-total", title: "总分", score: 7, level: "平稳", visitorDescription: "总分说明" },
+      { id: "phq-total", title: "总分", score: 6, level: "轻度" },
+    ],
+  });
+  assert.deepEqual(model.groups.map((group) => group.title), ["SCL", "PHQ-9"]);
+  assert.deepEqual(model.groups[0].items.map((item) => item.id), ["scl-total", "mood", "sleep"]);
+  assert.equal(model.groups[0].items[0].description, "总分说明");
+});
+
 test("cbcl uses fixed cutoffs and promotes the behavior total", () => {
   const questions = Array.from({ length: 119 }, (_, index) => ({ id: `q${index + 1}` }));
   const model = visual.buildReportVisualModel(
