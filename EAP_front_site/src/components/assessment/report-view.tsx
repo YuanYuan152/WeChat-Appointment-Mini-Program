@@ -173,7 +173,8 @@ export function ReportView({
   const beginAssessment = useBeginAssessment();
   const [downloading, setDownloading] = useState(false);
   const model = useMemo(() => buildReportVisualModel(assessment, result), [assessment, result]);
-  const intro = (assessment.reportIntro || assessment.features || "").trim();
+  // 报告引导文案为非必填，未填写时不展示「测评说明」
+  const intro = (assessment.reportIntro || "").trim();
 
   const handleShare = () => {
     if (result.type === "match") {
@@ -260,7 +261,7 @@ export function ReportView({
               triggerSize="default"
             />
           ) : null}
-          {result.type === "match" && (
+          {result.type === "match" && result.shareText?.trim() && (
             <Button variant="outline" onClick={handleShare}>
               <Share2 className="mr-2 h-4 w-4" />
               复制分享文案

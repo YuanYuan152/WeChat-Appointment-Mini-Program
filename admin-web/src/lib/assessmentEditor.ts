@@ -1474,7 +1474,6 @@ export function validateAssessmentDefinition(
     }
   }
   addRequired("instructions", "指导语", definition.instructions);
-  addRequired("reportIntro", "报告引导文案", definition.reportIntro);
   addRequired("disclaimer", "免责声明", definition.disclaimer);
 
   if (!Number.isInteger(definition.version) || definition.version < 1) {
@@ -2373,7 +2372,6 @@ export function buildSourceReports(
 
 export const COMPOSED_MULTI_SOURCE_PLACEHOLDERS = {
   instructions: "请填写指导语。",
-  reportIntro: "请填写报告引导文案。",
   disclaimer: "请填写免责声明。",
 } as const;
 
@@ -2690,9 +2688,8 @@ export function composeAssessmentDefinition(
     scoringPreset:
       scoringType === "dimension" ? "generic-dimension-v1" : "generic-sum-v2",
     questions,
-    reportIntro: singleSource
-      ? inheritedText(primary.reportIntro, COMPOSED_MULTI_SOURCE_PLACEHOLDERS.reportIntro)
-      : COMPOSED_MULTI_SOURCE_PLACEHOLDERS.reportIntro,
+    // 报告引导文案为非必填：多量表组合时留空，不放占位文案，避免未编辑时展示到来访端
+    reportIntro: singleSource ? inheritedText(primary.reportIntro, "") : "",
     disclaimer: singleSource
       ? inheritedText(primary.disclaimer, COMPOSED_MULTI_SOURCE_PLACEHOLDERS.disclaimer)
       : COMPOSED_MULTI_SOURCE_PLACEHOLDERS.disclaimer,

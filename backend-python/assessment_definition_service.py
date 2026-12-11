@@ -1552,10 +1552,10 @@ def validate_definition(
     _assert_string(definition.get("disclaimer"), "disclaimer")
     if strict_scoring:
         _assert_string(definition.get("instructions"), "instructions")
-        _assert_string(definition.get("reportIntro"), "reportIntro")
     else:
         _assert_optional_string(definition.get("instructions"), "instructions")
-        _assert_optional_string(definition.get("reportIntro"), "reportIntro")
+    # 报告引导文案为非必填，留空时来访端不展示
+    _assert_optional_string(definition.get("reportIntro"), "reportIntro")
     _assert_optional_string(definition.get("features"), "features")
     for field in ("createdAt", "updatedAt"):
         _assert_optional_string(definition.get(field), field)

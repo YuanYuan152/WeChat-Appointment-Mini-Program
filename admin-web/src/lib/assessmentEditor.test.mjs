@@ -874,7 +874,7 @@ test("one parent scale is inherited and several parents keep only a draft skelet
   const combined = editor.composeAssessmentDefinition("组合新名", [first, second]);
   assert.equal(combined.title, "组合新名");
   assert.equal(combined.instructions, editor.COMPOSED_MULTI_SOURCE_PLACEHOLDERS.instructions);
-  assert.equal(combined.reportIntro, editor.COMPOSED_MULTI_SOURCE_PLACEHOLDERS.reportIntro);
+  assert.equal(combined.reportIntro, "");
   assert.equal(combined.disclaimer, editor.COMPOSED_MULTI_SOURCE_PLACEHOLDERS.disclaimer);
   assert.equal(combined.demographicQuestions.length, 0);
   assert.equal(combined.cover, "/static/assessments/parent-a.jpg");

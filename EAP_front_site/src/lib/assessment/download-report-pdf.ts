@@ -461,7 +461,7 @@ export async function downloadAssessmentReportPdf(options: {
     { size: 11, color: "#6b6560", lineHeight: 16, gapAfter: 14 }
   );
 
-  const intro = (assessment.reportIntro || assessment.features || "").trim();
+  const intro = (assessment.reportIntro || "").trim();
 
   if (intro) {
     ensureSpace(40);

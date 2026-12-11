@@ -185,7 +185,7 @@ export function AssessmentComposerBar({
               <div className="mt-4 rounded-xl border border-[#E4D7B5] bg-[#FFF9EA] px-4 py-3 text-sm leading-6 text-[#6F5A24]">
                 <div className="font-medium">注意事项</div>
                 <p className="mt-1">
-                  勾选了两张及以上母量表时，基础信息中的指导语、报告引导和免责声明会先放入可改的占位文案，人口学题不会沿用。请在发布版本前编辑填写准确内容，未补齐时无法发布。
+                  勾选了两张及以上母量表时，基础信息中的指导语和免责声明会先放入可改的占位文案，报告引导文案留空（非必填），人口学题不会沿用。请在发布版本前编辑填写准确内容，未补齐时无法发布。
                 </p>
               </div>
             )}

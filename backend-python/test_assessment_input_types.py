@@ -88,6 +88,12 @@ class AssessmentInputTypeTests(unittest.TestCase):
         definition = _base_definition()
         validate_definition(definition, allow_fixed_scoring=False)
 
+    def test_report_intro_is_optional(self):
+        validate_definition(_base_definition(reportIntro=""), allow_fixed_scoring=False)
+        definition = _base_definition()
+        definition.pop("reportIntro")
+        validate_definition(definition, allow_fixed_scoring=False)
+
     def test_text_question_cannot_keep_options(self):
         definition = _base_definition()
         definition["questions"][1]["options"] = [
