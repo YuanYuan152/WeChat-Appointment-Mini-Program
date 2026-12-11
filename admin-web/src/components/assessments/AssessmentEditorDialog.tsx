@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 import { AssessmentImageField } from "@/components/assessments/AssessmentImageField";
-import { Badge, QueryField, queryControlClass } from "@/components/ui";
+import { Badge, QueryField, VisitorFacingMark, queryControlClass } from "@/components/ui";
 import {
   applyScoringVariantView,
   changeAssessmentScoringType,
@@ -1296,7 +1296,7 @@ function BasicFields({
               onChange={(event) => patch({ id: event.target.value.toLowerCase() })}
             />
           </QueryField>
-          <QueryField label="量表类型" required>
+          <QueryField label="量表类型" required visitorFacing>
             <select
               className={queryControlClass}
               disabled={disabled || fixedScoring}
@@ -1368,7 +1368,7 @@ function BasicFields({
 
       <EditorSection description="这些内容会显示在 EAP 量表列表和答题引导页。" title="量表信息">
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <QueryField className="md:col-span-2" label="量表名称" required>
+          <QueryField className="md:col-span-2" label="量表名称" required visitorFacing>
             <input
               className={queryControlClass}
               disabled={disabled}
@@ -1377,7 +1377,7 @@ function BasicFields({
               onChange={(event) => patch({ title: event.target.value })}
             />
           </QueryField>
-          <QueryField className="md:col-span-2" label="副标题">
+          <QueryField className="md:col-span-2" label="副标题" visitorFacing>
             <input
               className={queryControlClass}
               disabled={disabled}
@@ -1386,7 +1386,7 @@ function BasicFields({
               onChange={(event) => patch({ subtitle: event.target.value })}
             />
           </QueryField>
-          <QueryField className="md:col-span-2" label="量表说明">
+          <QueryField className="md:col-span-2" label="量表说明" visitorFacing>
             <textarea
               className={textareaClass}
               disabled={disabled}
@@ -1397,6 +1397,7 @@ function BasicFields({
           <div className="block min-w-0 md:col-span-2">
             <span className="mb-2 block text-xs font-medium text-[var(--lxxl-muted)]">
               封面图片<span className="ml-1 text-[#B34B43]">*</span>
+              <VisitorFacingMark />
             </span>
             <AssessmentImageField
               aspect="cover"
@@ -1408,7 +1409,7 @@ function BasicFields({
               onUploadStateChange={onUploadStateChange}
             />
           </div>
-          <QueryField label="预计时长（分钟）" required>
+          <QueryField label="预计时长（分钟）" required visitorFacing>
             <input
               className={queryControlClass}
               disabled={disabled}
@@ -1419,7 +1420,7 @@ function BasicFields({
               onChange={(event) => patch({ duration: numberValue(event.target.value, 1) })}
             />
           </QueryField>
-          <QueryField className="md:col-span-2" label="指导语" required>
+          <QueryField className="md:col-span-2" label="指导语" required visitorFacing>
             <textarea
               className={textareaClass}
               disabled={disabled}
@@ -1427,7 +1428,7 @@ function BasicFields({
               onChange={(event) => patch({ instructions: event.target.value })}
             />
           </QueryField>
-          <QueryField className="md:col-span-2" label="报告引导文案" required>
+          <QueryField className="md:col-span-2" label="报告引导文案" required visitorFacing>
             <textarea
               className={textareaClass}
               disabled={disabled}
@@ -1435,7 +1436,7 @@ function BasicFields({
               onChange={(event) => patch({ reportIntro: event.target.value })}
             />
           </QueryField>
-          <QueryField className="md:col-span-2" label="结果免责声明" required>
+          <QueryField className="md:col-span-2" label="结果免责声明" required visitorFacing>
             <textarea
               className={textareaClass}
               disabled={disabled}
@@ -3297,7 +3298,7 @@ function ComposedSourceReportEditor({
                       }
                     />
                     <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                      <CompactField label="结果名称">
+                      <CompactField label="结果名称" visitorFacing>
                         <input
                           className={compactInputClass}
                           disabled={disabled}
@@ -4040,7 +4041,7 @@ function ConditionalOutcomeFields({
           onChange={(event) => onChange({ ...outcome, level: event.target.value })}
         />
       </CompactField>
-      <CompactField label="面向来访结果说明" required>
+      <CompactField label="面向来访结果说明" required visitorFacing>
         <textarea
           className={compactTextareaClass}
           disabled={disabled}
@@ -4060,7 +4061,7 @@ function ConditionalOutcomeFields({
           }
         />
       </CompactField>
-      <CompactField label="建议（每行一条）">
+      <CompactField label="建议（每行一条）" visitorFacing>
         <LinesTextarea
           disabled={disabled}
           value={formatLines(outcome.suggestions)}
@@ -4598,7 +4599,7 @@ function TotalScoreEditor({
       {total ? (
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-            <CompactField label="总分名称" required>
+            <CompactField label="总分名称" required visitorFacing>
               <input
                 className={compactInputClass}
                 disabled={disabled}
@@ -4606,7 +4607,7 @@ function TotalScoreEditor({
                 onChange={(event) => setTotal({ ...total, title: event.target.value })}
               />
             </CompactField>
-            <CompactField className="md:col-span-2" label="总分说明（来访端可见）">
+            <CompactField className="md:col-span-2" label="总分说明" visitorFacing>
               <input
                 className={compactInputClass}
                 disabled={disabled}
@@ -5868,7 +5869,7 @@ function DimensionEditor({
                     }
                   />
                 </CompactField>
-                <CompactField className="md:col-span-2" label="维度名称">
+                <CompactField className="md:col-span-2" label="维度名称" visitorFacing>
                   <input
                     className={compactInputClass}
                     disabled={disabled}
@@ -5957,7 +5958,7 @@ function DimensionEditor({
                     </p>
                   </CompactField>
                 )}
-                <CompactField className="md:col-span-4" label="维度说明">
+                <CompactField className="md:col-span-4" label="维度说明（仅供编辑人员查看，不在来访前端展示）">
                   <textarea
                     className={compactTextareaClass}
                     disabled={disabled}
@@ -6336,7 +6337,7 @@ function ReportContentCard<T extends AssessmentMatchResult | AssessmentReportPro
             onChange={(event) => onChange({ ...item, id: event.target.value })}
           />
         </CompactField>
-        <CompactField label="结果标题">
+        <CompactField label="结果标题" visitorFacing>
           <input
             className={compactInputClass}
             disabled={disabled}
@@ -6344,7 +6345,7 @@ function ReportContentCard<T extends AssessmentMatchResult | AssessmentReportPro
             onChange={(event) => onChange({ ...item, title: event.target.value })}
           />
         </CompactField>
-        <CompactField className="md:col-span-2" label="结果说明">
+        <CompactField className="md:col-span-2" label="结果说明" visitorFacing>
           <textarea
             className={compactTextareaClass}
             disabled={disabled}
@@ -6352,7 +6353,7 @@ function ReportContentCard<T extends AssessmentMatchResult | AssessmentReportPro
             onChange={(event) => onChange({ ...item, description: event.target.value })}
           />
         </CompactField>
-        <CompactField className="md:col-span-2" label="建议（每行一条）">
+        <CompactField className="md:col-span-2" label="建议（每行一条）" visitorFacing>
           <LinesTextarea
             disabled={disabled}
             value={formatLines(item.suggestions)}
@@ -6362,6 +6363,7 @@ function ReportContentCard<T extends AssessmentMatchResult | AssessmentReportPro
         <div className="block min-w-0 md:col-span-2">
           <span className="mb-1.5 block text-xs font-medium text-[var(--lxxl-muted)]">
             结果图片
+            <VisitorFacingMark />
           </span>
           <AssessmentImageField
             aspect="result"
@@ -6374,7 +6376,7 @@ function ReportContentCard<T extends AssessmentMatchResult | AssessmentReportPro
             onUploadStateChange={onUploadStateChange}
           />
         </div>
-        <CompactField label="分享文案">
+        <CompactField label="分享文案" visitorFacing>
           <input
             className={compactInputClass}
             disabled={disabled}
@@ -6469,7 +6471,7 @@ function ScoreRangeEditor({
                   }
                 />
               </CompactField>
-              <CompactField label="结果等级">
+              <CompactField label="结果等级" visitorFacing>
                 <input
                   className={compactInputClass}
                   disabled={disabled}
@@ -6492,7 +6494,7 @@ function ScoreRangeEditor({
                 />
               </div>
             </div>
-            <CompactField className="mt-3" label="面向来访结果说明" required>
+            <CompactField className="mt-3" label="面向来访结果说明" required visitorFacing>
               <textarea
                 className={compactTextareaClass}
                 disabled={disabled}
@@ -6522,7 +6524,7 @@ function ScoreRangeEditor({
                 }
               />
             </CompactField>
-            <CompactField className="mt-3" label="建议（每行一条）">
+            <CompactField className="mt-3" label="建议（每行一条）" visitorFacing>
               <LinesTextarea
                 disabled={disabled}
                 value={formatLines(range.suggestions)}
@@ -6778,11 +6780,13 @@ function CompactField({
   label,
   className = "",
   required = false,
+  visitorFacing = false,
   children,
 }: {
   label: string;
   className?: string;
   required?: boolean;
+  visitorFacing?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -6790,6 +6794,7 @@ function CompactField({
       <span className="mb-1.5 block text-xs font-medium text-[var(--lxxl-muted)]">
         {label}
         {required && <span className="ml-1 text-[#B34B43]">*</span>}
+        {visitorFacing && <VisitorFacingMark />}
       </span>
       {children}
     </label>

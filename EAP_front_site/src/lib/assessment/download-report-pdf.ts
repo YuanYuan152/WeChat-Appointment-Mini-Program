@@ -539,6 +539,9 @@ export async function downloadAssessmentReportPdf(options: {
     if (item.description) {
       paragraph(`解读：${item.description}`, depth * 12);
     }
+    if (item.suggestions.length) {
+      paragraph("建议项：", depth * 12);
+    }
     item.suggestions.forEach((suggestion, index) => {
       paragraph(`${index + 1}. ${suggestion}`, depth * 12 + 10);
     });
@@ -598,7 +601,7 @@ export async function downloadAssessmentReportPdf(options: {
     });
     const matchSuggestions = model.match?.suggestions ?? [];
     if (matchSuggestions.length) {
-      sectionTitle("建议");
+      sectionTitle("建议项：");
       matchSuggestions.forEach((suggestion, index) => paragraph(`${index + 1}. ${suggestion}`));
     }
     if (result.shareText) {

@@ -717,6 +717,22 @@ class VisibilityTests(unittest.TestCase):
         self.assertNotIn("riskDimension", snapshot["assessment"])
         self.assertNotIn("risk", snapshot["result"])
 
+    def test_dimension_intro_is_staff_only(self) -> None:
+        definition = with_total_and_risk()
+        definition["dimensions"][0]["intro"] = "仅编辑人员可见的维度说明"
+        definition["totalScore"]["intro"] = "总分说明"
+        definition["sourceReports"] = [
+            {"sourceId": "a", "dimensions": [{"id": "x", "intro": "来源维度说明"}]}
+        ]
+        cleaned = public_definition(definition)
+        self.assertTrue(all("intro" not in item for item in cleaned["dimensions"]))
+        self.assertNotIn("intro", cleaned["sourceReports"][0]["dimensions"][0])
+        self.assertEqual("总分说明", cleaned["totalScore"]["intro"])
+        self.assertEqual("仅编辑人员可见的维度说明", definition["dimensions"][0]["intro"], "入参不能被修改")
+        self.assertEqual(
+            definition["dimensions"][0]["title"], cleaned["dimensions"][0]["title"]
+        )
+
 
 class ReportAndRouteTests(unittest.TestCase):
     def setUp(self) -> None:

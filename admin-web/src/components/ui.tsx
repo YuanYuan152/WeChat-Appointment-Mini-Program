@@ -61,12 +61,15 @@ export function QueryField({
   children,
   className = "",
   required = false,
+  visitorFacing = false,
   error,
 }: {
   label: string;
   children: ReactNode;
   className?: string;
   required?: boolean;
+  /** 字段内容会展示在 EAP 来访前端时标注。 */
+  visitorFacing?: boolean;
   error?: string;
 }) {
   return (
@@ -74,11 +77,16 @@ export function QueryField({
       <span className="mb-2 block text-xs font-medium text-[var(--lxxl-muted)]">
         {label}
         {required && <span className="ml-1 text-[#B34B43]">*</span>}
+        {visitorFacing && <VisitorFacingMark />}
       </span>
       {children}
       {error && <span className="mt-2 block text-xs leading-5 text-[#A13F37]">{error}</span>}
     </label>
   );
+}
+
+export function VisitorFacingMark() {
+  return <span className="ml-1 font-normal text-[#2F7D5B]">（来访前端展示项）</span>;
 }
 
 export function QueryButton({

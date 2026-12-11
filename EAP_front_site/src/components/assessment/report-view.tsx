@@ -16,6 +16,7 @@ import {
   HeroScoreCard,
   MatchMap,
   QuadrantChart,
+  SuggestionList,
 } from "@/components/assessment/report-visual-blocks";
 import {
   buildReportVisualModel,
@@ -150,21 +151,7 @@ function MatchSections({ model, intro }: { model: ReportVisualModel; intro: stri
           {match.description ? (
             <p className="whitespace-pre-line leading-relaxed text-muted-foreground">{match.description}</p>
           ) : null}
-          {match.suggestions.length ? (
-            <div>
-              <h3 className="mb-3 font-serif font-semibold">建议</h3>
-              <ul className="space-y-2">
-                {match.suggestions.map((suggestion, index) => (
-                  <li key={`${index}-${suggestion}`} className="flex items-start gap-2.5 text-sm leading-relaxed text-muted-foreground">
-                    <span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full bg-secondary/15 text-[11px] font-semibold text-secondary">
-                      {index + 1}
-                    </span>
-                    <span>{suggestion}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
+          <SuggestionList items={match.suggestions} />
           {match.shareText ? (
             <p className="rounded-xl bg-muted p-4 text-sm italic text-muted-foreground">「{match.shareText}」</p>
           ) : null}

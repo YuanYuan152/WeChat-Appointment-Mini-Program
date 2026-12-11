@@ -264,13 +264,17 @@ export function BandScale({ item }: { item: VisualScore }) {
   );
 }
 
-function SuggestionList({ items }: { items: string[] }) {
-  if (!items.length) {
+/** 有建议内容时才展示「建议项：」标题及建议列表。 */
+export function SuggestionList({ items }: { items: string[] }) {
+  const suggestions = items.map((item) => item.trim()).filter(Boolean);
+  if (!suggestions.length) {
     return null;
   }
   return (
-    <ul className="space-y-2">
-      {items.map((suggestion, index) => (
+    <div>
+      <h3 className="mb-3 font-serif font-semibold">建议项：</h3>
+      <ul className="space-y-2">
+      {suggestions.map((suggestion, index) => (
         <li key={`${index}-${suggestion}`} className="flex items-start gap-2.5 text-sm leading-relaxed text-muted-foreground">
           <span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full bg-secondary/15 text-[11px] font-semibold text-secondary">
             {index + 1}
@@ -278,7 +282,8 @@ function SuggestionList({ items }: { items: string[] }) {
           <span>{suggestion}</span>
         </li>
       ))}
-    </ul>
+      </ul>
+    </div>
   );
 }
 
@@ -352,12 +357,7 @@ export function HeroScoreCard({
               <p className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">{item.description}</p>
             </div>
           ) : null}
-          {item.suggestions.length ? (
-            <div>
-              <h3 className="mb-3 font-serif font-semibold">建议</h3>
-              <SuggestionList items={item.suggestions} />
-            </div>
-          ) : null}
+          <SuggestionList items={item.suggestions} />
         </div>
       ) : null}
     </section>
